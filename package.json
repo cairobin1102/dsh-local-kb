@@ -33,7 +33,7 @@
     "dsh": ">=0.2.1-rc.3"
   },
   "scripts": {
-    "test": "node test/kb.test.mjs && node test/ui.test.mjs && node test/pdf.test.mjs && node test/libraries.test.mjs && node test/packet.test.mjs && node test/style.test.mjs"
+    "test": "node test/kb.test.mjs && node test/ui.test.mjs && node test/pdf.test.mjs && node test/libraries.test.mjs && node test/packet.test.mjs && node test/style.test.mjs && node test/region.test.mjs && node test/client.test.mjs"
   },
   "license": "MIT"
 }

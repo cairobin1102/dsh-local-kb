@@ -167,6 +167,9 @@ window.__ModuleLoader__.load({
 .lkb-batch-input{min-width:200px;flex:1 1 220px}
 .lkb-batch-check{width:12px;height:12px;margin:0 4px 0 0;flex:0 0 auto;accent-color:var(--dsw-alias-brand-primary)}
 .lkb-trow-on{background:var(--dsw-alias-bg-layer-2);border-radius:4px}
+.lkb-crash{display:block}
+.lkb-crash-title{font-size:14px;font-weight:600;margin:24px 0 8px;color:var(--dsw-alias-state-error-primary)}
+.lkb-crash-msg{max-width:100%;overflow:auto;margin:0 0 14px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:6px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-word}
 .lkb-textarea{width:100%;box-sizing:border-box;margin:0 0 10px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:6px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:1.5;resize:vertical}
 .lkb-textarea:focus{outline:none;border-color:var(--dsw-alias-brand-primary)}
 .lkb-group-title{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:18px 0 8px;font-size:12px;font-weight:600;letter-spacing:.03em;color:var(--dsw-alias-label-primary);border-bottom:1px solid var(--dsw-alias-border-l1);padding-bottom:5px}
@@ -732,14 +735,6 @@ window.__ModuleLoader__.load({
       // otherwise 800+ unnamed files would be invisible and unreachable.
       const styleNoAuthor = useMemo(() => (styleRows ?? []).filter((row) => !row.author), [styleRows])
       const styleNoRegion = useMemo(() => (styleRows ?? []).filter((row) => !row.province), [styleRows])
-
-      const batchSelectedKeys = useMemo(() => new Set(styleBatchKeys), [styleBatchKeys])
-      const batchProps = useMemo(() => ({
-        batchOn: Boolean(styleBatchKind),
-        batchSelected: batchSelectedKeys,
-        onBatchToggle: toggleBatchKey,
-        onBatchAdd: addBatchKeys,
-      }), [styleBatchKind, batchSelectedKeys, toggleBatchKey, addBatchKeys])
 
       /** Rebuild the region tree locally from the rows, so edits show instantly. */
       const styleRegionTreeLive = useMemo(() => {
@@ -2517,6 +2512,14 @@ window.__ModuleLoader__.load({
       const styleModelChoices =
         styleProviders.find((item) => item.provider === styleModel.provider)?.models ?? []
 
+      const batchSelectedKeys = useMemo(() => new Set(styleBatchKeys), [styleBatchKeys])
+      const batchProps = useMemo(() => ({
+        batchOn: Boolean(styleBatchKind),
+        batchSelected: batchSelectedKeys,
+        onBatchToggle: toggleBatchKey,
+        onBatchAdd: addBatchKeys,
+      }), [styleBatchKind, batchSelectedKeys, toggleBatchKey, addBatchKeys])
+
       /** Bar for batch edits: one value written to every checked file at once. */
       const batchBar = (kind) => {
         const label = kind === 'author' ? '作者' : '地域'
@@ -2989,8 +2992,62 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * Keep one broken panel from blanking the whole app: if rendering throws,
+     * show the message and a retry button instead of taking the shell down.
+     */
+    class PanelBoundary extends React.Component {
+      constructor(props) {
+        super(props)
+        this.state = { error: null }
+        this.reset = () => this.setState({ error: null })
+      }
+
+      static getDerivedStateFromError(error) {
+        return { error }
+      }
+
+      componentDidCatch(error, info) {
+        console.error('[local-kb] panel crashed', error, info)
+      }
+
+      render() {
+        const { error } = this.state
+        if (error) {
+          const message = String(error?.message ?? error)
+          return h(
+            'div',
+            { className: 'lkb-root lkb-crash' },
+            h(
+              'div',
+              { className: 'lkb-main' },
+              h(
+                'div',
+                { className: 'lkb-body' },
+                h('div', { className: 'lkb-crash-title' }, '知识库面板渲染出错'),
+                h('pre', { className: 'lkb-crash-msg' }, message),
+                h('div', { className: 'lkb-row' },
+                  h('button', { type: 'button', className: 'lkb-btn primary', onClick: this.reset }, '重试渲染'),
+                  h('button', {
+                    type: 'button',
+                    className: 'lkb-btn ghost',
+                    onClick: () => window.location.reload(),
+                  }, '重新加载页面'),
+                ),
+                h('div', { className: 'lkb-kicker' },
+                  '把这段报错发给我就能定位；检索、文档、素材包在其它标签页仍可用。'),
+              ),
+            ),
+          )
+        }
+        return this.props.children
+      }
+    }
+
     return {
       inject: ['slots'],
+      // Exposed for the headless render smoke test (test/client.test.mjs).
+      __component: KnowledgePage,
       apply(ctx) {
         injectStyle()
         uiCtx = ctx
@@ -3011,7 +3068,7 @@ window.__ModuleLoader__.load({
               name: 'main',
               key: 'local-kb',
             },
-            KnowledgePage,
+            (props) => h(PanelBoundary, null, h(KnowledgePage, props)),
           ),
         )
       },
