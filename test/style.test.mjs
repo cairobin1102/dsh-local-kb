@@ -510,5 +510,74 @@ await test('kb_style 工具：status / models / authors 输出可读文本', asy
   }
 })
 
+await test('api：/style/region 手工改地域，重扫后以人工为准，空值清除', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-style-'))
+  try {
+    await makeLibrary(root)
+    const libraries = fakeLibraries(root)
+    const options = normalizeConfig({ root, embedding: { provider: 'none' } })
+    const style = createStyleGenome({
+      libraries,
+      getLlm: () => fakeLlm(BATCH_REPLY),
+      options,
+      skillsDir: path.join(root, 'skills'),
+    })
+    const api = createApi({
+      ctx: {},
+      kb: libraries,
+      secrets: { available: false, describe: () => ({}) },
+      options,
+      settings: { available: () => false, save: async () => {} },
+      style,
+    })
+    const index = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/index', body: { force: true, rows: true } })
+    assert.equal(index.status, 200)
+    const row = index.body.documents.find((item) => item.path.includes('a.md'))
+    assert.equal(row.province, '福建省') // 该样例正文写的是我市，自动判到省内
+
+    const saved = await api.invoke({
+      method: 'POST',
+      pathname: '/api/local-kb/style/region',
+      body: { libraryId: row.libraryId, path: row.path, province: '福建省', city: '宁德市', county: '福安市' },
+    })
+    assert.equal(saved.status, 200)
+    assert.equal(saved.body.region, '福建省/宁德市/福安市')
+
+    const again = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/index', body: { force: true, rows: true } })
+    const corrected = again.body.documents.find((item) => item.path === row.path)
+    assert.equal(corrected.county, '福安市')
+    assert.equal(corrected.regionLevel, '县级')
+    assert.equal(corrected.regionBasis, '人工校正')
+    const fujian = again.body.regions.find((node) => node.name === '福建省')
+    assert.ok(fujian, '地域树里应有福建省')
+    assert.equal(fujian.children[0].name, '宁德市')
+
+    // 层级不成序要拒绝
+    const bad = await api.invoke({
+      method: 'POST',
+      pathname: '/api/local-kb/style/region',
+      body: { libraryId: row.libraryId, path: row.path, city: '宁德市' },
+    })
+    assert.equal(bad.status, 400)
+    assert.match(bad.body.error, /顺序/)
+
+    // 留空 = 清除人工校正，回到自动判定
+    const cleared = await api.invoke({
+      method: 'POST',
+      pathname: '/api/local-kb/style/region',
+      body: { libraryId: row.libraryId, path: row.path, province: '' },
+    })
+    assert.equal(cleared.status, 200)
+    assert.equal(cleared.body.cleared, true)
+    const third = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/index', body: { force: true, rows: true } })
+    const restored = third.body.documents.find((item) => item.path === row.path)
+    assert.equal(restored.county, '霞浦县') // 正文提到霞浦，自动判定回来
+    assert.equal(restored.province, '福建省')
+    assert.equal(restored.regionBasis === '人工校正', false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 console.log(`\n${passed}/${passed + failures.length} passed`)
 if (failures.length > 0) process.exitCode = 1

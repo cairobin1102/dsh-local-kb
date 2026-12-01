@@ -146,12 +146,23 @@ window.__ModuleLoader__.load({
 .lkb-line{color:var(--dsw-alias-label-secondary);user-select:none;display:inline-block;width:3.4em;text-align:right;margin-right:10px}
 .lkb-link{color:var(--dsw-alias-brand-primary);cursor:pointer;background:none;border:0;padding:0;font-size:12px;font-family:inherit;text-decoration:underline}
 .lkb-check{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--dsw-alias-label-primary);margin:8px 0}.lkb-check input{width:16px;height:16px}.lkb-lib-row{display:grid;grid-template-columns:140px 1fr auto;gap:8px;align-items:center;margin:6px 0}.lkb-lib-add{display:grid;grid-template-columns:minmax(110px,1fr) minmax(160px,1.6fr) auto auto;gap:8px;margin-top:10px}
-.lkb-trow{display:flex;align-items:center;gap:6px;margin:2px 0}
-.lkb-twist{flex:none;width:18px;height:18px;display:inline-flex;align-items:center;justify-content:center;background:transparent;border:0;padding:0;color:var(--dsw-alias-label-secondary);font-size:11px;line-height:1;cursor:pointer;border-radius:4px}
-.lkb-twist:hover{color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-bg-layer-2)}
+.lkb-trow{display:flex;align-items:center;gap:6px;margin:2px 0;min-height:20px}
+.lkb-twist{flex:none;width:12px;height:14px;display:inline-flex;align-items:center;justify-content:center;background:transparent;border:0;padding:0;color:var(--dsw-alias-label-secondary);font-size:8.5px;line-height:1;cursor:pointer;border-radius:2px}
+.lkb-twist:hover{color:var(--dsw-alias-brand-primary)}
 .lkb-twist:focus-visible{outline:1px solid var(--dsw-alias-brand-primary);outline-offset:1px}
-.lkb-twist-space{flex:none;width:18px}
-.lkb-trow .lkb-check{margin:0}
+.lkb-twist-space{flex:none;width:12px}
+.lkb-trow .lkb-check{margin:0;gap:6px;font-size:12.5px}
+.lkb-trow .lkb-kicker{font-size:11px}
+.lkb-strong{color:var(--dsw-alias-label-primary);font-size:12.5px}
+.lkb-warn{color:var(--dsw-alias-state-warn-primary)}
+.lkb-filelink{background:transparent;border:0;padding:0;font:inherit;font-size:12.5px;color:var(--dsw-alias-label-primary);cursor:pointer;text-align:left;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lkb-filelink:hover{color:var(--dsw-alias-brand-primary);text-decoration:underline}
+.lkb-filelink:focus-visible{outline:1px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.lkb-edit-btn{background:transparent;border:0;padding:0;font-size:11px;color:var(--dsw-alias-label-secondary);cursor:pointer;opacity:.75}
+.lkb-edit-btn:hover{color:var(--dsw-alias-brand-primary);opacity:1;text-decoration:underline}
+.lkb-editrow{display:flex;align-items:center;gap:6px;margin:2px 0 4px;flex-wrap:wrap}
+.lkb-edit-input{font:inherit;font-size:12.5px;padding:3px 8px;border:1px solid var(--dsw-alias-border-l1);border-radius:4px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);min-width:220px}
+.lkb-edit-input:focus{outline:none;border-color:var(--dsw-alias-brand-primary)}
 .lkb-textarea{width:100%;box-sizing:border-box;margin:0 0 10px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:6px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:1.5;resize:vertical}
 .lkb-textarea:focus{outline:none;border-color:var(--dsw-alias-brand-primary)}
 .lkb-group-title{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:18px 0 8px;font-size:12px;font-weight:600;letter-spacing:.03em;color:var(--dsw-alias-label-primary);border-bottom:1px solid var(--dsw-alias-border-l1);padding-bottom:5px}
@@ -266,6 +277,36 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * The inline editor used by every tree: a free-text box backed by a datalist,
+     * so an existing value can be picked or a new one typed.
+     */
+    function renderEditRow(row, ctx, depth) {
+      const key = `${row.libraryId}|${row.path}`
+      if (ctx.editKey !== key) return null
+      const isRegion = ctx.editKind === 'region'
+      return h(
+        'div',
+        { key: `edit:${key}`, className: 'lkb-editrow', style: { paddingLeft: `${depth * 14 + 18}px` } },
+        h('input', {
+          className: 'lkb-edit-input',
+          list: isRegion ? 'lkb-region-list' : 'lkb-author-list',
+          value: ctx.editValue,
+          placeholder: isRegion ? '福建省/宁德市/福安市' : '叶其发',
+          onChange: (event) => ctx.onEditValue(event.target.value),
+          onKeyDown: (event) => {
+            if (event.key === 'Enter') ctx.onCommit(row)
+            if (event.key === 'Escape') ctx.onCancel()
+          },
+        }),
+        h('button', { type: 'button', className: 'lkb-btn primary', onClick: () => ctx.onCommit(row) }, '保存'),
+        h('button', { type: 'button', className: 'lkb-btn ghost', onClick: () => ctx.onCancel() }, '取消'),
+        h('span', { className: 'lkb-kicker' }, isRegion
+          ? '省 / 设区市 / 县 三层，用 / 分隔；留空 = 清除人工校正'
+          : '输入姓名，或从已有作者里选；留空 = 清除人工校正'),
+      )
+    }
+
+    /**
      * Render one directory (checkbox = select/deselect everything below) and its
      * children. The directory checkbox is tri-state, hence the ref function.
      * Children only appear once the directory is expanded; typing in the filter
@@ -303,7 +344,8 @@ window.__ModuleLoader__.load({
       }
       for (const file of node.files) {
         const row = ctx.fileIndex.get(`${file.libraryId}|${file.path}`)
-        const region = row ? [row.province, row.city, row.county].filter(Boolean).join('/') : ''
+        const region = row ? regionKeyOf(row) : ''
+        const edit = row && ctx.onEdit ? ctx.onEdit : null
         rows.push(
           h(
             'div',
@@ -322,20 +364,111 @@ window.__ModuleLoader__.load({
             row?.author
               ? h('span', { className: 'lkb-kicker' }, ` · ${row.author}${row.overridden ? '（已校正）' : ''}`)
               : null,
-            row && ctx.onFixAuthor
+            region ? h('span', { className: 'lkb-kicker' }, ` · ${region}`) : null,
+            edit
               ? h('button', {
                   type: 'button',
-                  className: 'lkb-link',
+                  className: 'lkb-edit-btn',
                   onClick: (event) => {
                     event.preventDefault()
                     event.stopPropagation()
-                    ctx.onFixAuthor(row)
+                    edit(row)
                   },
-                }, '改作者')
+                }, ctx.editLabel ?? '改')
               : null,
-            region ? h('span', { className: 'lkb-kicker' }, ` · ${region}`) : null,
           ),
         )
+        if (row && ctx.onEdit) {
+          const editor = renderEditRow(row, ctx, depth + 1)
+          if (editor) rows.push(editor)
+        }
+      }
+      return rows
+    }
+
+    /** "福建省/宁德市/福安市" for a row, or '' when the region is unknown. */
+    function regionKeyOf(row) {
+      return [row?.province, row?.city, row?.county].filter(Boolean).join('/')
+    }
+
+    /** A single file row plus, when it is being edited, its inline editor. */
+    function renderFileLine(row, ctx, depth) {
+      const key = `${row.libraryId}|${row.path}`
+      const region = regionKeyOf(row)
+      const synth = { paddingLeft: `${depth * 14}px` }
+      const rows = [
+        h(
+          'div',
+          { key: `line:${key}`, className: 'lkb-trow', style: synth },
+          h('span', { className: 'lkb-twist-space', 'aria-hidden': 'true' }),
+          h('button', {
+            type: 'button',
+            className: 'lkb-link lkb-filelink',
+            onClick: () => ctx.onOpen(row),
+          }, baseName(row.path)),
+          row.author
+            ? h('span', { className: 'lkb-kicker' }, ` · ${row.author}`)
+            : h('span', { className: 'lkb-kicker lkb-warn' }, ' · 作者未识别'),
+          region
+            ? h('span', { className: 'lkb-kicker' }, ` · ${region}`)
+            : h('span', { className: 'lkb-kicker lkb-warn' }, ' · 地域未定'),
+          row.overridden ? h('span', { className: 'lkb-kicker' }, ' · 已校正') : null,
+          ctx.onEdit
+            ? h('button', {
+                type: 'button',
+                className: 'lkb-link lkb-edit-btn',
+                onClick: (event) => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  ctx.onEdit(row)
+                },
+              }, ctx.editLabel ?? '改')
+            : null,
+        ),
+      ]
+      const editor = renderEditRow(row, ctx, depth)
+      if (editor) rows.push(editor)
+      return rows
+    }
+
+    /** A collapsible group of files (used for 「作者未识别」/「地域未归」). */
+    function renderFileGroup(groupKey, label, files, ctx, depth = 0) {
+      const openKey = `g:${groupKey}`
+      const open = ctx.openSet[openKey] !== false // groups start expanded
+      const rows = [
+        h(
+          'div',
+          { key: `group:${groupKey}`, className: 'lkb-trow', style: { paddingLeft: `${depth * 14}px` } },
+          h(Twist, { open, onClick: () => ctx.onToggle(openKey), label }),
+          h('span', { className: 'lkb-strong' }, `${label}（${files.length}）`),
+        ),
+      ]
+      if (!open) return rows
+      const tree = buildFileTree(
+        files.map((row) => ({ libraryId: row.libraryId, path: row.path, row })),
+      )
+      rows.push(...renderGroupTree(tree, depth + 1, ctx))
+      return rows
+    }
+
+    function renderGroupTree(node, depth, ctx) {
+      const rows = []
+      for (const dir of [...node.dirs.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh'))) {
+        const openKey = `g:${dir.path}`
+        const open = Boolean(ctx.openSet[openKey])
+        const count = collectDirFiles(dir).length
+        rows.push(
+          h(
+            'div',
+            { key: `gdir:${dir.path}`, className: 'lkb-trow', style: { paddingLeft: `${depth * 14}px` } },
+            h(Twist, { open, onClick: () => ctx.onToggle(openKey), label: dir.name }),
+            h('span', { className: 'lkb-kicker lkb-strong' }, `${dir.name}（${count}）`),
+          ),
+        )
+        if (open) rows.push(...renderGroupTree(dir, depth + 1, ctx))
+      }
+      for (const file of node.files) {
+        rows.push(...renderFileLine(file.row, ctx, depth + 1))
       }
       return rows
     }
@@ -347,12 +480,14 @@ window.__ModuleLoader__.load({
         const key = prefix ? `${prefix}/${node.name}` : node.name
         const openKey = `r:${key}`
         const children = node.children ?? []
-        const open = (ctx.forceOpen || Boolean(ctx.openSet[openKey])) && children.length > 0
+        const files = ctx.filesByKey?.get(key) ?? []
+        const canOpen = children.length > 0 || files.length > 0
+        const open = canOpen && (ctx.forceOpen || Boolean(ctx.openSet[openKey]))
         rows.push(
           h(
             'div',
             { key: `region:${key}`, className: 'lkb-trow', style: { paddingLeft: `${depth * 14}px` } },
-            children.length > 0
+            canOpen
               ? h(Twist, { open, onClick: () => ctx.onToggle(openKey), label: key })
               : h('span', { className: 'lkb-twist-space', 'aria-hidden': 'true' }),
             h(
@@ -367,7 +502,10 @@ window.__ModuleLoader__.load({
             ),
           ),
         )
-        if (open) rows.push(...renderRegionRows(children, depth + 1, selected, onToggle, ctx, key))
+        if (open) {
+          rows.push(...renderRegionRows(children, depth + 1, selected, onToggle, ctx, key))
+          for (const row of files) rows.push(...renderFileLine(row, ctx, depth + 1))
+        }
       }
       return rows
     }
@@ -527,6 +665,96 @@ window.__ModuleLoader__.load({
         }
         return map
       }, [styleRows])
+
+      // Region key → the documents that sit exactly at that node, so opening
+      // 「宁德市」 shows the市级材料 and 「福安市」 shows the县级 ones.
+      const styleFilesByRegion = useMemo(() => {
+        const map = new Map()
+        for (const row of styleRows ?? []) {
+          const key = regionKeyOf(row)
+          if (!key) continue
+          if (!map.has(key)) map.set(key, [])
+          map.get(key).push(row)
+        }
+        return map
+      }, [styleRows])
+
+      // Documents without an author / without a region get their own group —
+      // otherwise 800+ unnamed files would be invisible and unreachable.
+      const styleNoAuthor = useMemo(() => (styleRows ?? []).filter((row) => !row.author), [styleRows])
+      const styleNoRegion = useMemo(() => (styleRows ?? []).filter((row) => !row.province), [styleRows])
+
+      /** Rebuild the region tree locally from the rows, so edits show instantly. */
+      const styleRegionTreeLive = useMemo(() => {
+        if (!styleRows?.length) return styleRegionTree ?? []
+        const provinces = new Map()
+        for (const row of styleRows) {
+          if (!row.province) continue
+          if (!provinces.has(row.province)) provinces.set(row.province, new Map())
+          const province = provinces.get(row.province)
+          const cityName = row.city ?? ''
+          if (!cityName) continue
+          if (!province.has(cityName)) province.set(cityName, new Map())
+          const city = province.get(cityName)
+          const countyName = row.county ?? ''
+          if (countyName) city.set(countyName, (city.get(countyName) ?? 0) + 1)
+        }
+        const buildCity = (cityName, counties, total) => ({
+          name: cityName,
+          count: total,
+          children: [...counties.entries()]
+            .map(([countyName, count]) => ({ name: countyName, count, children: [] }))
+            .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh')),
+        })
+        const top = [...provinces.entries()].map(([provinceName, cities]) => {
+          const cityNodes = []
+          let total = 0
+          for (const [cityName, counties] of cities) {
+            const countyTotal = [...counties.values()].reduce((sum, count) => sum + count, 0)
+            total += countyTotal
+            cityNodes.push(buildCity(cityName, counties, countyTotal))
+          }
+          return { name: provinceName, count: total, children: cityNodes.sort((a, b) => b.count - a.count) }
+        })
+        return top.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh'))
+      }, [styleRows, styleRegionTree])
+
+      const styleAuthorNames = useMemo(() => {
+        const names = new Set((styleAuthorIndex ?? []).map((item) => item.name))
+        for (const row of styleRows ?? []) if (row.author) names.add(row.author)
+        return [...names]
+      }, [styleAuthorIndex, styleRows])
+
+      const styleRegionKeys = useMemo(() => {
+        const keys = new Set()
+        const walk = (nodes, prefix = '') => {
+          for (const node of nodes ?? []) {
+            const key = prefix ? `${prefix}/${node.name}` : node.name
+            keys.add(key)
+            walk(node.children, key)
+          }
+        }
+        walk(styleRegionTreeLive)
+        for (const row of styleRows ?? []) {
+          const key = regionKeyOf(row)
+          if (key) keys.add(key)
+        }
+        return [...keys].sort()
+      }, [styleRegionTreeLive, styleRows])
+
+      const [styleEditKey, setStyleEditKeyState] = useState('')
+      const [styleEditKind, setStyleEditKindState] = useState('author')
+      const [styleEditValue, setStyleEditValueState] = useState('')
+
+      const beginStyleEdit = (row, kind) => {
+        setStyleEditKeyState(`${row.libraryId}|${row.path}`)
+        setStyleEditKindState(kind)
+        setStyleEditValueState(kind === 'region' ? regionKeyOf(row) : row.author ?? '')
+      }
+      const endStyleEdit = () => {
+        setStyleEditKeyState('')
+        setStyleEditValueState('')
+      }
 
       const toggleStyleOpen = (key) => {
         setStyleOpen((previous) => ({ ...previous, [key]: !previous[key] }))
@@ -835,6 +1063,62 @@ window.__ModuleLoader__.load({
           setStyleError(String(failure?.message ?? failure))
         }
       }, [])
+
+      const setFileRegion = useCallback(async (row, region) => {
+        setStyleError('')
+        const parts = String(region ?? '')
+          .split('/')
+          .map((part) => part.trim())
+          .filter(Boolean)
+        const [province = '', city = '', county = ''] = parts
+        if ((city && !province) || (county && !city)) {
+          setStyleError('地域要按「省 / 设区市 / 县（市、区）」顺序逐级填写，例如 福建省/宁德市/福安市。')
+          return
+        }
+        try {
+          await request('/style/region', {
+            libraryId: row.libraryId,
+            path: row.path,
+            province,
+            city,
+            county,
+          })
+          const level = county ? '县级' : city ? '市级' : province ? '省级' : '未定'
+          setStyleRows((previous) =>
+            (previous ?? []).map((item) =>
+              item.libraryId === row.libraryId && item.path === row.path
+                ? {
+                    ...item,
+                    province,
+                    city,
+                    county,
+                    regionLevel: level,
+                    regionBasis: province ? '人工校正' : '',
+                    overridden: Boolean(province) || Boolean(item.overridden),
+                  }
+                : item,
+            ),
+          )
+          setStyleNotice(
+            province
+              ? `已把「${row.path.split('/').pop()}」的地域设为 ${parts.join('/')}（写入 .dsh-kb/style/author-overrides.json，重扫不会丢）。`
+              : `已清除「${row.path.split('/').pop()}」的地域校正，下次重扫按自动判定。`,
+          )
+        } catch (failure) {
+          setStyleError(String(failure?.message ?? failure))
+        }
+      }, [])
+
+      const commitStyleEdit = useCallback(
+        async (row) => {
+          const value = styleEditValue.trim()
+          const kind = styleEditKind
+          endStyleEdit()
+          if (kind === 'region') await setFileRegion(row, value)
+          else await setFileAuthor(row, value)
+        },
+        [styleEditValue, styleEditKind, setFileRegion, setFileAuthor],
+      )
 
       const runDistill = useCallback(async () => {
         if (!styleModel.provider || !styleModel.model) {
@@ -2089,6 +2373,10 @@ window.__ModuleLoader__.load({
         styleProviders.length === 0
           ? h(Notice, { kind: 'err' }, '宿主没有列出可用模型：请先在 DSH 里配置模型提供方，否则无法蒸馏。')
           : null,
+        h('datalist', { id: 'lkb-author-list' },
+          ...styleAuthorNames.map((name) => h('option', { key: `an:${name}`, value: name }))),
+        h('datalist', { id: 'lkb-region-list' },
+          ...styleRegionKeys.map((key) => h('option', { key: `rk:${key}`, value: key }))),
         h('div', { className: 'lkb-kicker' }, `语料范围${styleTree ? ` · 全库 ${styleTree.total} 篇 / ${Math.round((styleTree.bytes ?? 0) / 1048576)} MB` : ' · 读取中…'}`),
         h(
           'div',
@@ -2155,14 +2443,14 @@ window.__ModuleLoader__.load({
                         forceOpen: styleFileQuery.trim().length > 0,
                         onFile: toggleStyleFile,
                         onDir: toggleStyleDir,
-                        onFixAuthor: (row) => {
-                          const input = window.prompt(
-                            `「${baseName(row.path)}」的作者（留空 = 清除人工校正）`,
-                            row.author ?? '',
-                          )
-                          if (input === null) return
-                          void setFileAuthor(row, input.trim())
-                        },
+                        onEdit: (row) => beginStyleEdit(row, 'author'),
+                        editLabel: '改作者',
+                        editKey: styleEditKey,
+                        editKind: styleEditKind,
+                        editValue: styleEditValue,
+                        onEditValue: setStyleEditValueState,
+                        onCommit: commitStyleEdit,
+                        onCancel: endStyleEdit,
                       }),
                     ),
             )
@@ -2182,7 +2470,7 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'lkb-kicker' },
                   styleAuthorIndex === null
                     ? '只认「姓名（日期）」「——姓名」「作者：姓名」这类落款；目录名、简历字段、汇编资料不再算作者。'
-                    : `已识别 ${styleAuthorIndex.length} 位作者；低置信度的默认不勾（可在「按文件」里逐篇校正）。`),
+                    : `已识别 ${styleAuthorIndex.length} 位作者，展开可看名下文件并直接改作者；下面还有「作者未识别」一组，可在那里逐篇补署。`),
               ),
               styleAuthorIndex === null
                 ? null
@@ -2222,24 +2510,37 @@ window.__ModuleLoader__.load({
                               ),
                             ),
                             open
-                              ? h('div', null, ...files.map((row) => {
-                                  const region = [row.province, row.city, row.county].filter(Boolean).join('/')
-                                  return h(
-                                    'div',
-                                    { key: `authorfile:${row.libraryId}|${row.path}`, className: 'lkb-trow' },
-                                    h('span', { className: 'lkb-twist-space', 'aria-hidden': 'true' }),
-                                    h('button', {
-                                      type: 'button',
-                                      className: 'lkb-link',
-                                      style: { wordBreak: 'break-all', textAlign: 'left' },
-                                      onClick: () => openDoc(row.path, 1, row.libraryId),
-                                    }, row.path),
-                                    region ? h('span', { className: 'lkb-kicker' }, ` · ${region}`) : null,
-                                  )
-                                }))
+                              ? h('div', null, ...files.flatMap((row) =>
+                                  renderFileLine(row, {
+                                    onOpen: (item) => openDoc(item.path, 1, item.libraryId),
+                                    onEdit: (item) => beginStyleEdit(item, 'author'),
+                                    editLabel: '改作者',
+                                    editKey: styleEditKey,
+                                    editKind: styleEditKind,
+                                    editValue: styleEditValue,
+                                    onEditValue: setStyleEditValueState,
+                                    onCommit: commitStyleEdit,
+                                    onCancel: endStyleEdit,
+                                  }, 2),
+                                ))
                               : null,
                           )
                         }),
+                    styleRows?.length
+                      ? renderFileGroup('no-author', '作者未识别', styleNoAuthor, {
+                          openSet: styleOpen,
+                          onToggle: toggleStyleOpen,
+                          onOpen: (item) => openDoc(item.path, 1, item.libraryId),
+                          onEdit: (item) => beginStyleEdit(item, 'author'),
+                          editLabel: '改作者',
+                          editKey: styleEditKey,
+                          editKind: styleEditKind,
+                          editValue: styleEditValue,
+                          onEditValue: setStyleEditValueState,
+                          onCommit: commitStyleEdit,
+                          onCancel: endStyleEdit,
+                        })
+                      : [],
                   ),
             )
           : null,
@@ -2257,15 +2558,38 @@ window.__ModuleLoader__.load({
                 }, busy === 'style-authors' ? '归类中…' : styleRegionTree ? '重新归类' : '扫描地域'),
                 h('span', { className: 'lkb-kicker' },
                   styleRegionTree
-                    ? `按「文件名/目录为主、开头段落为辅」判到省-设区市-县；已勾选 ${styleRegions.length} 个节点（父节点包含所有下级）。`
+                    ? `按「文件名/目录为主、开头段落为辅」判到省-设区市-县；已勾选 ${styleRegions.length} 个节点（父节点包含所有下级）。点文件夹图标展开可看到文件并直接改地域。`
                     : '首次归类要读一遍语料（约 1–2 分钟）；勾父节点等于勾它下面全部地域。'),
               ),
-              styleRegionTree?.length
+              styleRegionTreeLive?.length || styleRows?.length
                 ? h('div', { className: 'lkb-tree' },
-                    ...renderRegionRows(styleRegionTree, 0, styleRegions, toggleStyleRegion, {
+                    ...renderRegionRows(styleRegionTreeLive, 0, styleRegions, toggleStyleRegion, {
                       openSet: styleOpen,
                       onToggle: toggleStyleOpen,
                       forceOpen: false,
+                      filesByKey: styleFilesByRegion,
+                      onOpen: (item) => openDoc(item.path, 1, item.libraryId),
+                      onEdit: (item) => beginStyleEdit(item, 'region'),
+                      editLabel: '改地域',
+                      editKey: styleEditKey,
+                      editKind: styleEditKind,
+                      editValue: styleEditValue,
+                      onEditValue: setStyleEditValueState,
+                      onCommit: commitStyleEdit,
+                      onCancel: endStyleEdit,
+                    }),
+                    ...renderFileGroup('no-region', '地域未归类', styleNoRegion, {
+                      openSet: styleOpen,
+                      onToggle: toggleStyleOpen,
+                      onOpen: (item) => openDoc(item.path, 1, item.libraryId),
+                      onEdit: (item) => beginStyleEdit(item, 'region'),
+                      editLabel: '改地域',
+                      editKey: styleEditKey,
+                      editKind: styleEditKind,
+                      editValue: styleEditValue,
+                      onEditValue: setStyleEditValueState,
+                      onCommit: commitStyleEdit,
+                      onCancel: endStyleEdit,
                     }),
                   )
                 : null,
