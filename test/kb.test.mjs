@@ -349,7 +349,7 @@ check('配置归一化：默认值、非法值收敛、indexDir 跟随 root', ()
   assert.equal(normalizeConfig({}).root, '')
 })
 
-check('工具定义：四个工具、schema 合法、错误信息可读', async () => {
+check('工具定义：五个工具、schema 合法、错误信息可读', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-lkb-'))
   try {
     await makeKnowledgeBase(root)
@@ -357,7 +357,7 @@ check('工具定义：四个工具、schema 合法、错误信息可读', async 
     const definitions = createToolDefinitions(kb)
     assert.deepEqual(
       definitions.map((definition) => definition.name),
-      ['kb_search', 'kb_read', 'kb_index', 'kb_packet'],
+      ['kb_search', 'kb_read', 'kb_index', 'kb_packet', 'kb_style'],
     )
     for (const definition of definitions) {
       assert.equal(typeof definition.description, 'string')
@@ -401,7 +401,7 @@ check('工具定义：四个工具、schema 合法、错误信息可读', async 
   }
 })
 
-check('apply：注册四个工具、按配置加/不加提示词段落，并能随 effect 卸载', async () => {
+check('apply：注册五个工具、按配置加/不加提示词段落，并能随 effect 卸载', async () => {
   const { apply } = await import('../lib/index.js')
 
   function fakeContext({ withPrompt = true } = {}) {
@@ -445,7 +445,7 @@ check('apply：注册四个工具、按配置加/不加提示词段落，并能�
 
   const configured = fakeContext()
   apply(configured.ctx, { root: 'D:\\notes', embedding: { provider: 'none' } })
-  assert.deepEqual(configured.tools.map((tool) => tool.name), ['kb_search', 'kb_read', 'kb_index', 'kb_packet'])
+  assert.deepEqual(configured.tools.map((tool) => tool.name), ['kb_search', 'kb_read', 'kb_index', 'kb_packet', 'kb_style'])
   assert.equal(configured.sections.length, 1)
   assert.equal(configured.sections[0].name, 'local-kb')
   assert.equal(configured.sections[0].order, 260)
@@ -456,7 +456,7 @@ check('apply：注册四个工具、按配置加/不加提示词段落，并能�
 
   const bare = fakeContext()
   apply(bare.ctx, {})
-  assert.equal(bare.tools.length, 4)
+  assert.equal(bare.tools.length, 5)
   assert.equal(bare.sections.length, 0)
 
   const noPrompt = fakeContext()

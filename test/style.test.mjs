@@ -1,0 +1,311 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+
+import { createApi } from '../lib/api.js'
+import { normalizeConfig } from '../lib/config.js'
+import { createStyleGenome, buildTree, detectAuthor, matchDirectory, sampleEvenly } from '../lib/style.js'
+import { createToolDefinitions } from '../lib/tools.js'
+
+let passed = 0
+const failures = []
+
+async function test(name, fn) {
+  try {
+    await fn()
+    passed += 1
+    console.log(`ok   ${name}`)
+  } catch (error) {
+    failures.push({ name, error })
+    console.log(`FAIL ${name}\n     ${error?.message ?? error}`)
+  }
+}
+
+const SIGNED = `在全市乡村振兴现场推进会上的讲话\n\n郭锡文\n（2021年3月5日）\n\n同志们：今天我们在霞浦开这个会。`
+
+async function makeLibrary(root) {
+  await mkdir(path.join(root, '04-社会建设', '乡村振兴'), { recursive: true })
+  await mkdir(path.join(root, '02-政治建设'), { recursive: true })
+  const filler = '要坚持问题导向，把工作抓实抓细。'.repeat(10)
+  await writeFile(
+    path.join(root, '04-社会建设', '乡村振兴', 'a.md'),
+    `${SIGNED}\n\n一是产业兴旺，二是生态宜居。\n\n${filler}`,
+    'utf8',
+  )
+  await writeFile(
+    path.join(root, '02-政治建设', 'b.md'),
+    `党建材料\n\n作者：蓝绍敏\n\n要发挥党建引领作用。\n\n${filler}`,
+    'utf8',
+  )
+  await writeFile(path.join(root, '02-政治建设', 'c.md'), `没有署名的材料。\n\n${filler}`, 'utf8')
+  return root
+}
+
+function fakeLibraries(root) {
+  const options = normalizeConfig({
+    root,
+    indexDir: path.join(root, '.dsh-kb'),
+    embedding: { provider: 'none' },
+  })
+  // Mirrors lib/libraries.js: `list()` hands out display copies without the
+  // knowledge base instance; `resolve()` returns the { library, kb } entry.
+  const entry = { library: { id: 'lib-a', name: '测试库', root, indexDir: options.indexDir }, kb: { options } }
+  const entries = new Map([[entry.library.id, entry]])
+  return {
+    list: () => [...entries.values()].map(({ library }) => ({ ...library })),
+    resolve: (selector) => (selector === undefined || selector === '' || selector === 'all' ? entry : entries.get(selector)),
+  }
+}
+
+function fakeLlm(reply) {
+  return {
+    async listProviders() {
+      return [{ provider: 'mock-provider', name: 'Mock' }]
+    },
+    async listModels() {
+      return [{ id: 'mock-model', displayName: 'Mock Model' }]
+    },
+    stream() {
+      return (async function* () {
+        yield { type: 'text-delta', text: reply }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      })()
+    },
+  }
+}
+
+const BATCH_REPLY = JSON.stringify({
+  sentence: '平均句长 30 字',
+  paragraph: '一段 3–5 句',
+  structure: '三段式',
+  titles: '四字短语',
+  rhetoric: '排比为主',
+  numbers: '数据带年份',
+  lexicon: '抓手、闭环',
+  taboo: '不用网络语',
+  samples: ['要坚持问题导向。'],
+})
+
+const MERGE_REPLY = `${JSON.stringify({
+  sentence: '平均句长 28–35 字',
+  paragraph: '一段 3–5 句，先总后分',
+  structure: '开头引题、三层并列、结尾收束',
+  titles: '四字短语，排比成组',
+  rhetoric: '排比 + 引用',
+  numbers: '口径带年份',
+  lexicon: '抓手、闭环',
+  taboo: '不用网络热词',
+  samples: ['要坚持问题导向，把工作抓实抓细。'],
+  oneLine: '机关指令型、排比推进',
+})}
+---
+## 文风画像
+
+机关指令型、排比推进。
+
+## 句子与节奏
+
+平均句长 28–35 字。
+`
+
+await test('作者署名：认「姓名（日期）」「作者：姓名」，跳过黑名单，标注来源', () => {
+  const dated = detectAuthor({ relativePath: 'a.md', text: SIGNED })
+  assert.equal(dated.name, '郭锡文')
+  assert.equal(dated.basis, '署名')
+  const byAuthor = detectAuthor({ relativePath: 'b.md', text: `作者：蓝绍敏\n\n正文` })
+  assert.equal(byAuthor.name, '蓝绍敏')
+  const stop = detectAuthor({ relativePath: 'c.md', text: '主要做法\n发言提纲\n正文内容' })
+  assert.equal(stop, undefined)
+  const seeded = detectAuthor({ relativePath: 'd.md', text: '正文里提到张永宁三次', seedNames: ['张永宁'] })
+  assert.equal(seeded.name, '张永宁')
+})
+
+await test('均匀抽样：不超上限、保序、不重复', () => {
+  const items = Array.from({ length: 100 }, (_, index) => index)
+  const picked = sampleEvenly(items, 10)
+  assert.equal(picked.length, 10)
+  assert.deepEqual([...picked].sort((a, b) => a - b), picked)
+  assert.equal(sampleEvenly(items, 0).length, 100) // 0 = 不限，取全部
+  assert.equal(sampleEvenly([1, 2], 5).length, 2)
+})
+
+await test('目录树与路径匹配：按层聚合计数，前缀匹配带边界', () => {
+  const tree = buildTree([
+    { path: '04-社会建设/乡村振兴/a.md' },
+    { path: '04-社会建设/乡村振兴/b.md' },
+    { path: '02-政治建设/c.md' },
+  ])
+  const social = tree.find((node) => node.path === '04-社会建设')
+  assert.equal(social.count, 2)
+  assert.equal(social.depth, 1)
+  assert.equal(matchDirectory('04-社会建设/乡村振兴/a.md', '04-社会建设'), true)
+  assert.equal(matchDirectory('04-社会建设X/a.md', '04-社会建设'), false)
+  assert.equal(matchDirectory('x.md', ''), true)
+})
+
+await test('蒸馏 + 保存 + 读回 + 写成技能（含真实文件）', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-style-'))
+  try {
+    await makeLibrary(root)
+    const libraries = fakeLibraries(root)
+    const replies = [BATCH_REPLY, BATCH_REPLY, MERGE_REPLY]
+    let index = 0
+    const llm = {
+      async listProviders() {
+        return [{ provider: 'mock-provider', name: 'Mock' }]
+      },
+      async listModels() {
+        return [{ id: 'mock-model' }]
+      },
+      stream() {
+        const reply = replies[Math.min(index, replies.length - 1)]
+        index += 1
+        return (async function* () {
+          yield { type: 'text-delta', text: reply }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+        })()
+      },
+    }
+    const skillsDir = path.join(root, 'skills')
+    const style = createStyleGenome({
+      libraries,
+      getLlm: () => llm,
+      options: normalizeConfig({ root, embedding: { provider: 'none' }, style: { batchSize: 2 } }),
+      skillsDir,
+    })
+    const started = style.startDistill({ mode: 'all', provider: 'mock-provider', model: 'mock-model' })
+    let view
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      view = style.viewJob(started.id)
+      if (view.status !== 'running') break
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    assert.equal(view.status, 'done', view.error)
+    assert.equal(view.result.corpus.docs, 3)
+    assert.equal(view.result.corpus.batches, 2)
+    assert.match(view.result.markdown, /## 文风画像/)
+    assert.equal(view.result.oneLine, '机关指令型、排比推进')
+
+    const record = await style.saveGenome({
+      markdown: view.result.markdown,
+      structured: view.result.structured,
+      oneLine: view.result.oneLine,
+      title: view.result.oneLine,
+      corpus: view.result.corpus,
+      model: view.result.model,
+    })
+    assert.match(record.id, /^genome-/)
+    const saved = await readFile(record.file, 'utf8')
+    assert.match(saved, /## 句子与节奏/)
+    const listed = await style.listGenomes()
+    assert.equal(listed.length, 1)
+    const read = await style.readGenome(record.id)
+    assert.match(read.markdown, /机关指令型/)
+
+    const applied = await style.applySkill({ id: record.id })
+    assert.equal(applied.skill, 'wenfeng-jiyin')
+    const skill = await readFile(applied.file, 'utf8')
+    assert.match(skill, /^---\nname: wenfeng-jiyin/m)
+    assert.match(skill, /whenToUse:/)
+    assert.match(skill, /使用边界/)
+    assert.match(skill, /机关指令型/)
+
+    await style.deleteGenome(record.id)
+    assert.equal((await style.listGenomes()).length, 0)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+await test('作者索引：按署名统计，未署名单列', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-style-'))
+  try {
+    await makeLibrary(root)
+    const style = createStyleGenome({
+      libraries: fakeLibraries(root),
+      getLlm: () => fakeLlm(BATCH_REPLY),
+      options: normalizeConfig({ root, embedding: { provider: 'none' } }),
+      skillsDir: path.join(root, 'skills'),
+    })
+    const index = await style.buildAuthorIndex({ force: true })
+    assert.equal(index.total, 3)
+    const names = index.authors.map((item) => item.name)
+    assert.ok(names.includes('郭锡文'))
+    assert.ok(names.includes('蓝绍敏'))
+    assert.ok(index.unassigned >= 1)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+await test('api：/style/tree、/style/models、/style/genomes 走通，未知子路由 404', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-style-'))
+  try {
+    await makeLibrary(root)
+    const libraries = fakeLibraries(root)
+    const options = normalizeConfig({ root, embedding: { provider: 'none' } })
+    const style = createStyleGenome({
+      libraries,
+      getLlm: () => fakeLlm(BATCH_REPLY),
+      options,
+      skillsDir: path.join(root, 'skills'),
+    })
+    const api = createApi({
+      ctx: {},
+      kb: libraries,
+      secrets: { available: false, describe: () => ({}) },
+      options,
+      settings: { available: () => false, save: async () => {} },
+      style,
+    })
+    const tree = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/tree' })
+    assert.equal(tree.status, 200)
+    assert.equal(tree.body.total, 3)
+    assert.ok(Array.isArray(tree.body.directories))
+
+    const models = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/models' })
+    assert.equal(models.status, 200)
+    assert.equal(models.body.providers[0].provider, 'mock-provider')
+    assert.equal(models.body.current.model, 'mock-model')
+
+    const genomes = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/genomes' })
+    assert.deepEqual(genomes.body.genomes, [])
+
+    const unknown = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/nope' })
+    assert.equal(unknown.status, 404)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+await test('kb_style 工具：status / models / authors 输出可读文本', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-style-'))
+  try {
+    await makeLibrary(root)
+    const libraries = fakeLibraries(root)
+    const options = normalizeConfig({ root, embedding: { provider: 'none' } })
+    const style = createStyleGenome({
+      libraries,
+      getLlm: () => fakeLlm(BATCH_REPLY),
+      options,
+      skillsDir: path.join(root, 'skills'),
+    })
+    const definitions = createToolDefinitions(libraries, options, { style })
+    const tool = definitions.find((definition) => definition.name === 'kb_style')
+    const status = await tool.execute({ action: 'status' })
+    assert.match(status, /已保存 0 份/)
+    assert.match(status, /语料 3 篇/)
+    const models = await tool.execute({ action: 'models' })
+    assert.match(models, /mock-provider \/ mock-model/)
+    const authors = await tool.execute({ action: 'authors' })
+    assert.match(authors, /郭锡文/)
+    const distill = await tool.execute({ action: 'distill' })
+    assert.match(distill, /蒸馏需要指定模型/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+console.log(`\n${passed}/${passed + failures.length} passed`)
+if (failures.length > 0) process.exitCode = 1

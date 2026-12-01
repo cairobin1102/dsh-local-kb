@@ -66,6 +66,7 @@ window.__ModuleLoader__.load({
         embedding: { ...config.embedding },
         rerank: { ...config.rerank },
         ocr: { ...(config.ocr ?? {}) },
+        style: { ...(config.style ?? {}) },
       }
     }
 
@@ -91,6 +92,10 @@ window.__ModuleLoader__.load({
 .lkb-item.active{background:var(--dsw-alias-bg-layer-2);border-color:var(--dsw-alias-border-l2)}
 .lkb-item-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lkb-item-meta{color:var(--dsw-alias-label-secondary);font-size:11px;flex:none}
+.lkb-item-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.lkb-item-side{display:flex;gap:6px;flex:none;align-items:center}
+.lkb-tree{max-height:230px;overflow:auto;border:1px solid var(--dsw-alias-border-l1);border-radius:6px;padding:6px 8px;margin:0 0 10px;background:var(--dsw-alias-bg-layer-1)}
+.lkb-tree .lkb-check{margin:2px 0}
 .lkb-main{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}
 .lkb-head{padding:14px 18px 10px;border-bottom:1px solid var(--dsw-alias-border-l1);display:flex;align-items:flex-start;gap:12px}
 .lkb-head-main{flex:1;min-width:0}
@@ -310,6 +315,20 @@ window.__ModuleLoader__.load({
       const [packet, setPacket] = useState(null)
       const [packetError, setPacketError] = useState('')
       const [packetCategory, setPacketCategory] = useState('all')
+      const [styleTree, setStyleTree] = useState(null)
+      const [styleProviders, setStyleProviders] = useState([])
+      const [styleModel, setStyleModel] = useState({ provider: '', model: '' })
+      const [styleScope, setStyleScope] = useState('all')
+      const [styleDirs, setStyleDirs] = useState([])
+      const [styleAuthors, setStyleAuthors] = useState([])
+      const [styleAuthorIndex, setStyleAuthorIndex] = useState(null)
+      const [styleJob, setStyleJob] = useState(null)
+      const [styleResult, setStyleResult] = useState(null)
+      const [styleEditing, setStyleEditing] = useState('')
+      const [styleGenomes, setStyleGenomes] = useState(null)
+      const [styleError, setStyleError] = useState('')
+      const [styleNotice, setStyleNotice] = useState('')
+      const styleJobRef = useRef('')
       const packetSeqRef = useRef(0)
       const pollRef = useRef(0)
       const draftInitRef = useRef(false)
@@ -525,6 +544,158 @@ window.__ModuleLoader__.load({
           if (seq === packetSeqRef.current) setBusy('')
         }
       }, [packetTopic, packetOutline, scope])
+
+      const loadStyle = useCallback(async () => {
+        setStyleError('')
+        try {
+          const [tree, models, genomes] = await Promise.all([
+            request('/style/tree', {}),
+            request('/style/models', {}).catch(() => ({ providers: [], current: {} })),
+            request('/style/genomes', {}),
+          ])
+          setStyleTree(tree)
+          setStyleProviders(models.providers ?? [])
+          setStyleGenomes(genomes.genomes ?? [])
+          setStyleModel((previous) => {
+            if (previous.provider && previous.model) return previous
+            const fallback = models.current ?? {}
+            const provider = fallback.provider || models.providers?.[0]?.provider || ''
+            const models0 = models.providers?.find((item) => item.provider === provider)?.models ?? []
+            const model = fallback.model || models0[0]?.id || ''
+            return { provider, model }
+          })
+          if (tree.authors) setStyleAuthorIndex(tree.authors)
+        } catch (failure) {
+          setStyleError(String(failure?.message ?? failure))
+        }
+      }, [])
+
+      useEffect(() => {
+        if (tab === 'style' && styleTree === null) void loadStyle()
+      }, [tab, styleTree, loadStyle])
+
+      const scanAuthors = useCallback(async (force) => {
+        setBusy('style-authors')
+        setStyleError('')
+        try {
+          const payload = await request('/style/authors', { force: Boolean(force) }, { timeoutMs: 600000 })
+          setStyleAuthorIndex(payload.authors ?? [])
+          setStyleNotice(`作者扫描完成：${payload.total} 篇里识别出 ${payload.authors?.length ?? 0} 位署名，未识别 ${payload.unassigned} 篇。`)
+        } catch (failure) {
+          setStyleError(String(failure?.message ?? failure))
+        } finally {
+          setBusy('')
+        }
+      }, [])
+
+      const runDistill = useCallback(async () => {
+        if (!styleModel.provider || !styleModel.model) {
+          setStyleError('请先选择蒸馏用的模型。')
+          return
+        }
+        if (styleScope === 'directories' && styleDirs.length === 0) {
+          setStyleError('「按目录」至少勾选一个目录。')
+          return
+        }
+        if (styleScope === 'authors' && styleAuthors.length === 0) {
+          setStyleError('「按作者」至少选一位作者（先点「扫描作者」）。')
+          return
+        }
+        setBusy('style-distill')
+        setStyleError('')
+        setStyleNotice('')
+        setStyleResult(null)
+        setStyleJob({ status: 'running', phase: '排队', done: 0, total: 0 })
+        try {
+          const started = await request(
+            '/style/distill',
+            {
+              mode: styleScope,
+              directories: styleScope === 'directories' ? styleDirs : [],
+              authors: styleScope === 'authors' ? styleAuthors : [],
+              provider: styleModel.provider,
+              model: styleModel.model,
+            },
+            { timeoutMs: 60000 },
+          )
+          styleJobRef.current = started.jobId
+          const deadline = Date.now() + 30 * 60 * 1000
+          for (;;) {
+            await new Promise((resolve) => setTimeout(resolve, 1500))
+            const payload = await request('/style/job', { id: started.jobId })
+            const job = payload.job
+            setStyleJob(job)
+            if (job.status !== 'running') break
+            if (Date.now() > deadline) throw new Error('蒸馏超时（30 分钟）：可以稍后到「已保存的基因」里看结果。')
+          }
+          const payload = await request('/style/job', { id: started.jobId })
+          if (payload.job.status === 'failed') throw new Error(payload.job.error)
+          if (payload.job.status === 'cancelled') throw new Error('蒸馏已取消。')
+          setStyleResult(payload.job.result)
+          setStyleEditing(payload.job.result?.markdown ?? '')
+          setStyleNotice(
+            `蒸馏完成：${payload.job.result?.corpus?.docs ?? 0} 篇样本 · ${payload.job.result?.corpus?.batches ?? 0} 批 · ${Math.round((payload.job.result?.durationMs ?? 0) / 1000)} 秒。确认内容没问题后点「保存基因」。`,
+          )
+        } catch (failure) {
+          setStyleError(String(failure?.message ?? failure))
+        } finally {
+          setBusy('')
+          styleJobRef.current = ''
+        }
+      }, [styleModel, styleScope, styleDirs, styleAuthors])
+
+      const saveStyleGenome = useCallback(async () => {
+        if (styleEditing.trim() === '') {
+          setStyleError('内容为空，无法保存。')
+          return
+        }
+        setBusy('style-save')
+        setStyleError('')
+        try {
+          const payload = await request('/style/save', {
+            markdown: styleEditing,
+            structured: styleResult?.structured ?? {},
+            oneLine: styleResult?.oneLine ?? '',
+            title: styleResult?.oneLine ?? '',
+            corpus: styleResult?.corpus ?? {},
+            model: styleResult?.model ?? styleModel,
+          })
+          setStyleGenomes((previous) => [payload.genome, ...(previous ?? []).filter((item) => item.id !== payload.genome.id)])
+          setStyleNotice(`已保存：${payload.genome.title}（${payload.genome.id}）。要应用到写作，点下面这份基因的「运用基因」。`)
+        } catch (failure) {
+          setStyleError(String(failure?.message ?? failure))
+        } finally {
+          setBusy('')
+        }
+      }, [styleEditing, styleResult, styleModel])
+
+      const applyStyleGenome = useCallback(async (genome) => {
+        setBusy(`style-apply:${genome.id}`)
+        setStyleError('')
+        try {
+          const payload = await request('/style/apply', { id: genome.id, skillName: draft?.style?.skillName })
+          setStyleNotice(`已写成技能 ${payload.skill}：${payload.file}\n${payload.note}`)
+        } catch (failure) {
+          setStyleError(String(failure?.message ?? failure))
+        } finally {
+          setBusy('')
+        }
+      }, [draft])
+
+      const deleteStyleGenome = useCallback(async (genome) => {
+        if (!window.confirm(`删除文风基因「${genome.title}」？磁盘上的文件会一起删掉。`)) return
+        setBusy(`style-delete:${genome.id}`)
+        setStyleError('')
+        try {
+          await request('/style/delete', { id: genome.id })
+          setStyleGenomes((previous) => (previous ?? []).filter((item) => item.id !== genome.id))
+          setStyleNotice('已删除。')
+        } catch (failure) {
+          setStyleError(String(failure?.message ?? failure))
+        } finally {
+          setBusy('')
+        }
+      }, [])
 
       const openDoc = useCallback(async (relativePath, startLine = 1, libraryId) => {
         const seq = (readSeqRef.current += 1)
@@ -1622,7 +1793,215 @@ window.__ModuleLoader__.load({
             ),
           )
 
-      const body = tab === 'search' ? searchBody : tab === 'packet' ? packetBody : tab === 'docs' ? docBody : settingsBody
+      const styleModelChoices =
+        styleProviders.find((item) => item.provider === styleModel.provider)?.models ?? []
+
+      const styleBody = h(
+        'div',
+        null,
+        h(
+          Notice,
+          { kind: 'info' },
+          '从知识库语料里蒸馏「怎么写」的规律：句长、段落推进、篇章骨架、标题句式、修辞、数据口径、词汇与禁忌。蒸馏要调用模型（几分钟、按量计费），先预览、确认后再保存；「运用基因」会把它写成一份 DSH 本地技能，gongwen 模式写作时按它约束文风。',
+        ),
+        h(
+          'div',
+          { className: 'lkb-row' },
+          h(Field, { label: '模型服务' },
+            h('select', {
+              value: styleModel.provider,
+              onChange: (event) => {
+                const provider = event.target.value
+                const models = styleProviders.find((item) => item.provider === provider)?.models ?? []
+                setStyleModel({ provider, model: models[0]?.id ?? '' })
+              },
+            }, ...styleProviders.map((item) =>
+              h('option', { key: item.provider, value: item.provider }, item.label && item.label !== item.provider ? `${item.label}（${item.provider}）` : item.provider),
+            )),
+          ),
+          h(Field, { label: '模型' },
+            h('select', {
+              value: styleModel.model,
+              onChange: (event) => setStyleModel({ ...styleModel, model: event.target.value }),
+            }, ...styleModelChoices.map((item) =>
+              h('option', { key: item.id, value: item.id }, item.label && item.label !== item.id ? `${item.label}（${item.id}）` : item.id),
+            )),
+          ),
+        ),
+        styleProviders.length === 0
+          ? h(Notice, { kind: 'err' }, '宿主没有列出可用模型：请先在 DSH 里配置模型提供方，否则无法蒸馏。')
+          : null,
+        h('div', { className: 'lkb-kicker' }, `语料范围${styleTree ? ` · 全库 ${styleTree.total} 篇 / ${Math.round((styleTree.bytes ?? 0) / 1048576)} MB` : ' · 读取中…'}`),
+        h(
+          'div',
+          { className: 'lkb-row' },
+          ...['all', 'directories', 'authors'].map((key) =>
+            h(
+              'button',
+              {
+                key,
+                type: 'button',
+                className: `lkb-chip-btn${styleScope === key ? ' on' : ''}`,
+                onClick: () => setStyleScope(key),
+              },
+              key === 'all' ? '全库蒸馏' : key === 'directories' ? '按目录勾选' : '按作者署名',
+            ),
+          ),
+        ),
+        styleScope === 'directories'
+          ? h(
+              'div',
+              { className: 'lkb-tree' },
+              styleTree === null
+                ? h('div', { className: 'lkb-kicker' }, '正在读取目录…')
+                : styleTree.directories.length === 0
+                  ? h('div', { className: 'lkb-kicker' }, '库里没有子目录，直接用全库蒸馏即可。')
+                  : styleTree.directories.map((node) =>
+                      h(
+                        'label',
+                        { key: node.path, className: 'lkb-check', style: { paddingLeft: `${(node.depth - 1) * 14}px` } },
+                        h('input', {
+                          type: 'checkbox',
+                          checked: styleDirs.includes(node.path),
+                          onChange: (event) => {
+                            setStyleDirs((previous) =>
+                              event.target.checked ? [...previous, node.path] : previous.filter((item) => item !== node.path),
+                            )
+                          },
+                        }),
+                        h('span', null, `${node.path.split('/').pop()}（${node.count}）`),
+                      ),
+                    ),
+            )
+          : null,
+        styleScope === 'authors'
+          ? h(
+              'div',
+              null,
+              h(
+                'div',
+                { className: 'lkb-row' },
+                h('button', {
+                  className: 'lkb-btn',
+                  disabled: Boolean(busy),
+                  onClick: () => scanAuthors(styleAuthorIndex !== null),
+                }, busy === 'style-authors' ? '扫描中…' : styleAuthorIndex === null ? '扫描作者' : '重新扫描'),
+                h('span', { className: 'lkb-kicker' },
+                  styleAuthorIndex === null
+                    ? '从「姓名（日期）」「——姓名」这类落款里认作者；扫描一次约几秒到几十秒。'
+                    : `已识别 ${styleAuthorIndex.length} 位作者，可复选；只蒸馏这些人的作品。`),
+              ),
+              styleAuthorIndex === null
+                ? null
+                : h('div', { className: 'lkb-tree' },
+                    styleAuthorIndex.length === 0
+                      ? h('div', { className: 'lkb-kicker' }, '没有识别出署名：语料里可能没有落款，改用全库或按目录。')
+                      : styleAuthorIndex.map((author) =>
+                          h(
+                            'label',
+                            { key: author.name, className: 'lkb-check' },
+                            h('input', {
+                              type: 'checkbox',
+                              checked: styleAuthors.includes(author.name),
+                              onChange: (event) => {
+                                setStyleAuthors((previous) =>
+                                  event.target.checked ? [...previous, author.name] : previous.filter((item) => item !== author.name),
+                                )
+                              },
+                            }),
+                            h('span', null, `${author.name}（${author.count} 篇）`),
+                          ),
+                        ),
+                  ),
+            )
+          : null,
+        h(
+          'div',
+          { className: 'lkb-row' },
+          h(
+            'button',
+            {
+              className: 'lkb-btn primary',
+              disabled: Boolean(busy) || styleProviders.length === 0,
+              onClick: runDistill,
+            },
+            busy === 'style-distill' ? '蒸馏中…' : '蒸馏【文风基因与行文范式】',
+          ),
+          h('button', {
+            className: 'lkb-btn ghost',
+            disabled: Boolean(busy) || !styleJob || styleJob.status !== 'running',
+            onClick: async () => {
+              if (!styleJobRef.current) return
+              try {
+                await request('/style/cancel', { id: styleJobRef.current })
+                setStyleNotice('已请求取消。')
+              } catch (failure) {
+                setStyleError(String(failure?.message ?? failure))
+              }
+            },
+          }, '取消'),
+          styleJob && styleJob.status === 'running'
+            ? h('span', { className: 'lkb-kicker' },
+                `${styleJob.phase ?? '处理中'}${styleJob.total ? ` · ${styleJob.done}/${styleJob.total}` : ''}${styleJob.message ? ` · ${styleJob.message}` : ''}`)
+            : null,
+        ),
+        styleNotice ? h(Notice, { kind: 'info' }, styleNotice) : null,
+        styleError ? h(Notice, { kind: 'err' }, styleError) : null,
+        styleEditing
+          ? h(
+              'div',
+              null,
+              h('div', { className: 'lkb-kicker' }, '预览（可以直接改，改完再保存）'),
+              h('textarea', {
+                className: 'lkb-textarea',
+                rows: 18,
+                value: styleEditing,
+                onChange: (event) => setStyleEditing(event.target.value),
+              }),
+              h(
+                'div',
+                { className: 'lkb-row' },
+                h('button', { className: 'lkb-btn primary', disabled: Boolean(busy), onClick: saveStyleGenome },
+                  busy === 'style-save' ? '保存中…' : '保存基因'),
+                h('button', { className: 'lkb-btn ghost', disabled: Boolean(busy), onClick: () => { setStyleEditing(''); setStyleResult(null) } }, '丢弃预览'),
+                h('span', { className: 'lkb-kicker' }, '保存到 `<知识库>/.dsh-kb/style/`，可以随时回来改。'),
+              ),
+            )
+          : null,
+        h('div', { className: 'lkb-group-title' },
+          h('span', null, '已保存的文风基因'),
+          h('span', { className: 'lkb-group-count' }, `${styleGenomes?.length ?? 0} 份`),
+        ),
+        styleGenomes === null
+          ? h('div', { className: 'lkb-kicker' }, '读取中…')
+          : styleGenomes.length === 0
+            ? h('div', { className: 'lkb-kicker' }, '还没有保存过基因：上面选好语料与模型，点「蒸馏【文风基因与行文范式】」。')
+            : styleGenomes.map((genome) =>
+                h(
+                  'div',
+                  { key: genome.id, className: 'lkb-item' },
+                  h('div', { className: 'lkb-item-main' },
+                    h('span', { className: 'lkb-item-name' }, genome.title || genome.id),
+                    h('span', { className: 'lkb-item-meta' },
+                      `${genome.corpus?.docs ?? '?'} 篇 · ${genome.model?.model ?? '?'} · ${String(genome.createdAt ?? '').slice(0, 10)}`),
+                  ),
+                  h('div', { className: 'lkb-item-side' },
+                    h('button', {
+                      className: 'lkb-btn primary',
+                      disabled: Boolean(busy),
+                      onClick: () => applyStyleGenome(genome),
+                    }, busy === `style-apply:${genome.id}` ? '写入中…' : '运用基因'),
+                    h('button', {
+                      className: 'lkb-btn ghost',
+                      disabled: Boolean(busy),
+                      onClick: () => deleteStyleGenome(genome),
+                    }, '删除'),
+                  ),
+                ),
+              ),
+      )
+
+      const body = tab === 'search' ? searchBody : tab === 'packet' ? packetBody : tab === 'style' ? styleBody : tab === 'docs' ? docBody : settingsBody
 
       return h(
         'div',
@@ -1636,11 +2015,11 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'lkb-tabs' },
-            ...['search', 'packet', 'docs', 'settings'].map((key) =>
+            ...['search', 'packet', 'style', 'docs', 'settings'].map((key) =>
               h(
                 'button',
                 { key, className: `lkb-tab${tab === key ? ' on' : ''}`, onClick: () => setTab(key) },
-                key === 'search' ? '检索' : key === 'packet' ? '素材包' : key === 'docs' ? '文档' : '设置',
+                key === 'search' ? '检索' : key === 'packet' ? '素材包' : key === 'style' ? '文风基因' : key === 'docs' ? '文档' : '设置',
               ),
             ),
           ),
