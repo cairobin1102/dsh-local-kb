@@ -5,7 +5,14 @@ import path from 'node:path'
 
 import { createApi } from '../lib/api.js'
 import { normalizeConfig } from '../lib/config.js'
-import { createStyleGenome, buildTree, detectAuthor, matchDirectory, sampleEvenly } from '../lib/style.js'
+import {
+  createStyleGenome,
+  buildTree,
+  detectAuthor,
+  matchDirectory,
+  normalizeStructured,
+  sampleEvenly,
+} from '../lib/style.js'
 import { createToolDefinitions } from '../lib/tools.js'
 
 let passed = 0
@@ -213,6 +220,128 @@ await test('蒸馏 + 保存 + 读回 + 写成技能（含真实文件）', async
 
     await style.deleteGenome(record.id)
     assert.equal((await style.listGenomes()).length, 0)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+await test('模型服务：stream 依赖 this 也能调用（不传裸函数出去）', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-style-'))
+  try {
+    await makeLibrary(root)
+    const replies = [BATCH_REPLY, BATCH_REPLY, MERGE_REPLY]
+    let index = 0
+    // A service whose stream() needs `this`, the way the host's llm stream does:
+    // detaching it (callModel(service.stream)) throws "reading 'streamWithRegistration'".
+    const llm = {
+      calls: 0,
+      async listProviders() {
+        return [{ provider: 'mock-provider', name: 'Mock' }]
+      },
+      async listModels() {
+        return [{ id: 'mock-model' }]
+      },
+      stream(options) {
+        this.calls += 1
+        const reply = replies[Math.min(index, replies.length - 1)]
+        index += 1
+        return this.streamWithRegistration(options, reply)
+      },
+      streamWithRegistration(_options, reply) {
+        return (async function* () {
+          yield { type: 'text-delta', text: reply }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+        })()
+      },
+    }
+    const style = createStyleGenome({
+      libraries: fakeLibraries(root),
+      getLlm: () => llm,
+      options: normalizeConfig({ root, embedding: { provider: 'none' }, style: { batchSize: 2 } }),
+      skillsDir: path.join(root, 'skills'),
+    })
+    const started = style.startDistill({ mode: 'all', provider: 'mock-provider', model: 'mock-model' })
+    let view
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      view = style.viewJob(started.id)
+      if (view.status !== 'running') break
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    assert.equal(view.status, 'done', view.error)
+    assert.equal(llm.calls, 3)
+    assert.match(view.result.markdown, /## 文风画像/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+await test('中文键名也能落成基因（模型不按英文键返回时不至于空壳）', async () => {
+  const normalized = normalizeStructured({
+    一句话: '机关指令型、排比推进',
+    句子: '平均句长 30 字，长短句交替',
+    篇章: '开头引题、三层并列、结尾收束',
+    标题: '四字短语，排比成组',
+    范句: ['要坚持问题导向。', '把工作抓实抓细。'],
+    禁忌: '不用网络热词',
+  })
+  assert.equal(normalized.oneLine, '机关指令型、排比推进')
+  assert.match(normalized.sentence, /平均句长/)
+  assert.match(normalized.structure, /三段|三层|引题/)
+  assert.match(normalized.titles, /四字短语/)
+  assert.equal(normalized.samples.length, 2)
+  assert.match(normalized.taboo, /网络热词/)
+
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-style-'))
+  try {
+    await makeLibrary(root)
+    const chineseBatch = JSON.stringify({
+      句子: '平均句长 30 字',
+      段落: '一段 3–5 句',
+      篇章: '三段式',
+      标题: '四字短语',
+      修辞: '排比为主',
+      数据: '数据带年份',
+      词汇: '抓手、闭环',
+      禁忌: '不用网络语',
+      范句: ['要坚持问题导向。'],
+    })
+    const chineseMerge = `{"一句话":"机关指令型","句子":"平均句长 28–35 字","篇章":"三层并列","范句":["要坚持问题导向。"]}`
+    const replies = [chineseBatch, chineseBatch, chineseMerge]
+    let index = 0
+    const llm = {
+      async listProviders() {
+        return [{ provider: 'mock-provider', name: 'Mock' }]
+      },
+      async listModels() {
+        return [{ id: 'mock-model' }]
+      },
+      stream() {
+        const reply = replies[Math.min(index, replies.length - 1)]
+        index += 1
+        return (async function* () {
+          yield { type: 'text-delta', text: reply }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+        })()
+      },
+    }
+    const style = createStyleGenome({
+      libraries: fakeLibraries(root),
+      getLlm: () => llm,
+      options: normalizeConfig({ root, embedding: { provider: 'none' }, style: { batchSize: 2 } }),
+      skillsDir: path.join(root, 'skills'),
+    })
+    const started = style.startDistill({ mode: 'all', provider: 'mock-provider', model: 'mock-model' })
+    let view
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      view = style.viewJob(started.id)
+      if (view.status !== 'running') break
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    assert.equal(view.status, 'done', view.error)
+    assert.match(view.result.markdown, /## 文风画像/)
+    assert.match(view.result.markdown, /机关指令型/)
+    assert.match(view.result.markdown, /## 句子与节奏/)
+    assert.match(view.result.markdown, /## 可模仿的范句/)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
