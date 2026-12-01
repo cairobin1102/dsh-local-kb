@@ -716,6 +716,7 @@ window.__ModuleLoader__.load({
       const [styleError, setStyleError] = useState('')
       const [styleNotice, setStyleNotice] = useState('')
       const styleJobRef = useRef('')
+      const styleResumeRef = useRef(false)
       const packetSeqRef = useRef(0)
       const pollRef = useRef(0)
       const draftInitRef = useRef(false)
@@ -1197,6 +1198,100 @@ window.__ModuleLoader__.load({
         }
       }, [styleBatchKeys, styleBatchKind])
 
+      /** Remember the running job so a page refresh can pick the progress back up. */
+      const JOBS_KEY = 'lkb.styleJob'
+
+      const readStoredJob = () => {
+        try {
+          return window.localStorage?.getItem(JOBS_KEY) || ''
+        } catch {
+          return ''
+        }
+      }
+
+      const storeJob = (id) => {
+        try {
+          if (id) window.localStorage?.setItem(JOBS_KEY, id)
+          else window.localStorage?.removeItem(JOBS_KEY)
+        } catch {
+          // A browser without storage just loses the resume hint.
+        }
+      }
+
+      /**
+       * Poll one distillation job until it finishes. There is deliberately no
+       * total time limit — a full-library run legitimately takes a long time —
+       * only a "no progress at all" watchdog, so a stuck model call is reported
+       * instead of the page silently spinning forever.
+       */
+      const watchJob = useCallback(async (jobId) => {
+        if (!jobId) return
+        styleJobRef.current = jobId
+        storeJob(jobId)
+        setBusy('style-distill')
+        setStyleError('')
+        setStyleJob({ status: 'running', phase: '读取进度', done: 0, total: 0 })
+        const STALL_MS = 20 * 60 * 1000
+        let lastSignature = ''
+        let lastChange = Date.now()
+        try {
+          for (;;) {
+            await new Promise((resolve) => setTimeout(resolve, 2000))
+            const payload = await request('/style/job', { id: jobId })
+            const job = payload.job
+            if (!job) throw new Error('这个蒸馏任务已经不存在了（宿主可能重启过）。请重新点「蒸馏」。')
+            setStyleJob(job)
+            const signature = `${job.status}|${job.phase}|${job.done}/${job.total}`
+            if (signature !== lastSignature) {
+              lastSignature = signature
+              lastChange = Date.now()
+            }
+            if (job.status !== 'running') break
+            if (Date.now() - lastChange > STALL_MS) {
+              throw new Error(
+                `蒸馏 ${Math.round(STALL_MS / 60000)} 分钟没有任何进展，可能模型接口卡住了。可以点「取消」后重试，或缩小语料范围（少勾一些目录/作者/地域）再跑。`,
+              )
+            }
+          }
+          const payload = await request('/style/job', { id: jobId })
+          if (payload.job.status === 'failed') throw new Error(payload.job.error)
+          if (payload.job.status === 'cancelled') {
+            setStyleNotice('蒸馏已取消。')
+            storeJob('')
+            return
+          }
+          setStyleResult(payload.job.result)
+          setStyleEditing(payload.job.result?.markdown ?? '')
+          setStyleNotice(
+            `蒸馏完成：${payload.job.result?.corpus?.docs ?? 0} 篇样本 · ${payload.job.result?.corpus?.batches ?? 0} 批 · ${Math.round((payload.job.result?.durationMs ?? 0) / 1000)} 秒。确认内容没问题后点「保存基因」。`,
+          )
+          storeJob('')
+        } catch (failure) {
+          setStyleError(String(failure?.message ?? failure))
+        } finally {
+          setBusy('')
+          styleJobRef.current = ''
+        }
+      }, [])
+
+      // A full-library distillation can outlive the page. On first opening the
+      // tab, reattach to whatever job was still running when we were reloaded.
+      useEffect(() => {
+        if (styleResumeRef.current || tab !== 'style') return
+        styleResumeRef.current = true
+        const stored = readStoredJob()
+        if (!stored) return
+        void (async () => {
+          try {
+            const payload = await request('/style/job', { id: stored })
+            if (payload.job && payload.job.status === 'running') await watchJob(stored)
+            else storeJob('')
+          } catch {
+            storeJob('')
+          }
+        })()
+      }, [tab, watchJob])
+
       const scanAuthors = useCallback(async (force) => {
         setBusy('style-authors')
         setStyleError('')
@@ -1337,31 +1432,13 @@ window.__ModuleLoader__.load({
             },
             { timeoutMs: 60000 },
           )
-          styleJobRef.current = started.jobId
-          const deadline = Date.now() + 30 * 60 * 1000
-          for (;;) {
-            await new Promise((resolve) => setTimeout(resolve, 1500))
-            const payload = await request('/style/job', { id: started.jobId })
-            const job = payload.job
-            setStyleJob(job)
-            if (job.status !== 'running') break
-            if (Date.now() > deadline) throw new Error('蒸馏超时（30 分钟）：可以稍后到「已保存的基因」里看结果。')
-          }
-          const payload = await request('/style/job', { id: started.jobId })
-          if (payload.job.status === 'failed') throw new Error(payload.job.error)
-          if (payload.job.status === 'cancelled') throw new Error('蒸馏已取消。')
-          setStyleResult(payload.job.result)
-          setStyleEditing(payload.job.result?.markdown ?? '')
-          setStyleNotice(
-            `蒸馏完成：${payload.job.result?.corpus?.docs ?? 0} 篇样本 · ${payload.job.result?.corpus?.batches ?? 0} 批 · ${Math.round((payload.job.result?.durationMs ?? 0) / 1000)} 秒。确认内容没问题后点「保存基因」。`,
-          )
+          setBusy('')
+          await watchJob(started.jobId)
         } catch (failure) {
           setStyleError(String(failure?.message ?? failure))
-        } finally {
           setBusy('')
-          styleJobRef.current = ''
         }
-      }, [styleModel, styleScope, styleDirs, styleAuthors, styleFiles, styleRegions])
+      }, [styleModel, styleScope, styleDirs, styleAuthors, styleFiles, styleRegions, watchJob])
 
       const saveStyleGenome = useCallback(async () => {
         if (styleEditing.trim() === '') {
@@ -2896,9 +2973,25 @@ window.__ModuleLoader__.load({
           }, '取消'),
           styleJob && styleJob.status === 'running'
             ? h('span', { className: 'lkb-kicker' },
-                `${styleJob.phase ?? '处理中'}${styleJob.total ? ` · ${styleJob.done}/${styleJob.total}` : ''}${styleJob.message ? ` · ${styleJob.message}` : ''}`)
+                `${styleJob.phase ?? '处理中'}${styleJob.total ? ` · ${styleJob.done}/${styleJob.total}` : ''}${styleJob.message ? ` · ${styleJob.message}` : ''}${styleJob.elapsedMs ? ` · 已用 ${Math.max(1, Math.round(styleJob.elapsedMs / 60000))} 分钟` : ''}`)
             : null,
         ),
+        (() => {
+          const total = styleTree?.total ?? 0
+          const batchSize = Math.max(1, Number(draft?.style?.batchSize) || 6)
+          const concurrency = Math.max(1, Number(draft?.style?.concurrency) || 3)
+          const scopeSize =
+            styleScope === 'authors' ? styleAuthors.length
+              : styleScope === 'regions' ? styleRegions.length
+                : styleScope === 'files' ? styleFiles.length
+                  : styleScope === 'directories' ? null
+                    : total
+          const batches = scopeSize ? Math.ceil(scopeSize / batchSize) : 0
+          if (!batches) return null
+          const minutes = Math.max(1, Math.round((batches * 55) / concurrency / 60))
+          return h('span', { className: 'lkb-kicker' },
+            `这次约 ${batches} 批（每批 ${batchSize} 篇，并发 ${concurrency}），预计 ${minutes} 分钟左右；中途可以离开页签，回来会接着显示进度。`)
+        })(),
         styleNotice ? h(Notice, { kind: 'info' }, styleNotice) : null,
         styleError ? h(Notice, { kind: 'err' }, styleError) : null,
         styleEditing

@@ -195,8 +195,13 @@ await test('蒸馏 + 保存 + 读回 + 写成技能（含真实文件）', async
       async listModels() {
         return [{ id: 'mock-model' }]
       },
-      stream() {
-        const reply = replies[Math.min(index, replies.length - 1)]
+      stream(options) {
+        // Batches now run concurrently, so pick the reply from the prompt instead
+        // of from call order.
+        const prompt = JSON.stringify(options?.messages ?? '')
+        const reply = prompt.includes('分批提炼得到的写作特征')
+          ? MERGE_REPLY
+          : replies[Math.min(index, replies.length - 1)]
         index += 1
         return (async function* () {
           yield { type: 'text-delta', text: reply }
@@ -250,6 +255,76 @@ await test('蒸馏 + 保存 + 读回 + 写成技能（含真实文件）', async
 
     await style.deleteGenome(record.id)
     assert.equal((await style.listGenomes()).length, 0)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+await test('蒸馏：多批并发跑，且合并时按批次顺序', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-style-'))
+  try {
+    await makeLibrary(root)
+    // Six documents → six batches of one, so concurrency is actually exercised.
+    for (let index = 0; index < 3; index += 1) {
+      await writeFile(
+        path.join(root, '02-政治建设', `extra-${index}.md`),
+        `作者：张永宁\n\n材料 ${index} 的正文。${'要坚持问题导向，把工作抓实抓细。'.repeat(8)}`,
+        'utf8',
+      )
+    }
+    const libraries = fakeLibraries(root)
+    let active = 0
+    let maxActive = 0
+    let mergePrompt = ''
+    const llm = {
+      async listProviders() {
+        return [{ provider: 'mock-provider', name: 'Mock' }]
+      },
+      async listModels() {
+        return [{ id: 'mock-model' }]
+      },
+      async *stream(options) {
+        const prompt = JSON.stringify(options?.messages ?? '')
+        active += 1
+        maxActive = Math.max(maxActive, active)
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 15))
+          if (prompt.includes('分批提炼得到的写作特征')) {
+            mergePrompt = prompt
+            yield { type: 'text-delta', text: MERGE_REPLY }
+          } else {
+            yield { type: 'text-delta', text: BATCH_REPLY }
+          }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+        } finally {
+          active -= 1
+        }
+      },
+    }
+    const style = createStyleGenome({
+      libraries,
+      getLlm: () => llm,
+      options: normalizeConfig({
+        root,
+        embedding: { provider: 'none' },
+        style: { batchSize: 1, concurrency: 3 },
+      }),
+      skillsDir: path.join(root, 'skills'),
+    })
+    const started = style.startDistill({ mode: 'all', provider: 'mock-provider', model: 'mock-model' })
+    let view
+    for (let attempt = 0; attempt < 400; attempt += 1) {
+      view = style.viewJob(started.id)
+      if (view.status !== 'running') break
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    assert.equal(view.status, 'done', view.error)
+    assert.equal(view.result.corpus.batches, 6)
+    assert.ok(maxActive >= 2, `批次应并发执行，实际最大并发 ${maxActive}`)
+    // The merge prompt numbers the batches in the original order.
+    assert.match(mergePrompt, /批次 1/)
+    assert.match(mergePrompt, /批次 6/)
+    assert.ok(mergePrompt.indexOf('批次 1') < mergePrompt.indexOf('批次 6'))
   } finally {
     await rm(root, { recursive: true, force: true })
   }
