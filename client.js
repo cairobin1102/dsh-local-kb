@@ -410,6 +410,36 @@ window.__ModuleLoader__.load({
       return [row?.province, row?.city, row?.county].filter(Boolean).join('/')
     }
 
+    /**
+     * Region tree straight from the file rows, so a correction shows up without
+     * a rescan. Every level counts its own files: a doc known only at province
+     * level (湖南省 without a city) still gets a node with its count instead of
+     * being dropped, which is what made such provinces unopenable before.
+     */
+    function buildRegionTreeFromRows(rows, seed) {
+      if (!rows?.length) return seed ?? []
+      const provinces = new Map()
+      const touch = (map, key) => {
+        if (!map.has(key)) map.set(key, { count: 0, children: new Map() })
+        return map.get(key)
+      }
+      for (const row of rows) {
+        if (!row.province) continue
+        const province = touch(provinces, row.province)
+        province.count += 1
+        if (!row.city) continue
+        const city = touch(province.children, row.city)
+        city.count += 1
+        if (!row.county) continue
+        touch(city.children, row.county).count += 1
+      }
+      const toNodes = (map) =>
+        [...map.entries()]
+          .map(([name, node]) => ({ name, count: node.count, children: toNodes(node.children) }))
+          .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh'))
+      return toNodes(provinces)
+    }
+
     /** A single file row plus, when it is being edited, its inline editor. */
     function renderFileLine(row, ctx, depth) {
       const key = `${row.libraryId}|${row.path}`
@@ -737,39 +767,10 @@ window.__ModuleLoader__.load({
       const styleNoRegion = useMemo(() => (styleRows ?? []).filter((row) => !row.province), [styleRows])
 
       /** Rebuild the region tree locally from the rows, so edits show instantly. */
-      const styleRegionTreeLive = useMemo(() => {
-        if (!styleRows?.length) return styleRegionTree ?? []
-        const provinces = new Map()
-        for (const row of styleRows) {
-          if (!row.province) continue
-          if (!provinces.has(row.province)) provinces.set(row.province, new Map())
-          const province = provinces.get(row.province)
-          const cityName = row.city ?? ''
-          if (!cityName) continue
-          if (!province.has(cityName)) province.set(cityName, new Map())
-          const city = province.get(cityName)
-          const countyName = row.county ?? ''
-          if (countyName) city.set(countyName, (city.get(countyName) ?? 0) + 1)
-        }
-        const buildCity = (cityName, counties, total) => ({
-          name: cityName,
-          count: total,
-          children: [...counties.entries()]
-            .map(([countyName, count]) => ({ name: countyName, count, children: [] }))
-            .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh')),
-        })
-        const top = [...provinces.entries()].map(([provinceName, cities]) => {
-          const cityNodes = []
-          let total = 0
-          for (const [cityName, counties] of cities) {
-            const countyTotal = [...counties.values()].reduce((sum, count) => sum + count, 0)
-            total += countyTotal
-            cityNodes.push(buildCity(cityName, counties, countyTotal))
-          }
-          return { name: provinceName, count: total, children: cityNodes.sort((a, b) => b.count - a.count) }
-        })
-        return top.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh'))
-      }, [styleRows, styleRegionTree])
+      const styleRegionTreeLive = useMemo(
+        () => buildRegionTreeFromRows(styleRows, styleRegionTree),
+        [styleRows, styleRegionTree],
+      )
 
       const styleAuthorNames = useMemo(() => {
         const names = new Set((styleAuthorIndex ?? []).map((item) => item.name))
@@ -1046,12 +1047,22 @@ window.__ModuleLoader__.load({
       const loadStyle = useCallback(async () => {
         setStyleError('')
         try {
-          const [tree, models, genomes] = await Promise.all([
+          const [tree, models, genomes, index] = await Promise.all([
             request('/style/tree', {}),
             request('/style/models', {}).catch(() => ({ providers: [], current: {} })),
             request('/style/genomes', {}),
+            // The file-level rows are what make every author / region node
+            // expandable down to concrete documents. Without them the tree
+            // shows counts but opening a node lists nothing.
+            request('/style/index', { rows: true }, { timeoutMs: 600000 }).catch(() => null),
           ])
           setStyleTree(tree)
+          if (index) {
+            setStyleRows(index.documents ?? null)
+            if (index.authors) setStyleAuthorIndex(index.authors)
+            if (index.regions) setStyleRegionTree(index.regions)
+            setStyleScannedAt(index.builtAt ?? '')
+          }
           setStyleProviders(models.providers ?? [])
           setStyleGenomes(genomes.genomes ?? [])
           setStyleModel((previous) => {
@@ -3048,6 +3059,7 @@ window.__ModuleLoader__.load({
       inject: ['slots'],
       // Exposed for the headless render smoke test (test/client.test.mjs).
       __component: KnowledgePage,
+      __regionTree: buildRegionTreeFromRows,
       apply(ctx) {
         injectStyle()
         uiCtx = ctx

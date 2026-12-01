@@ -122,6 +122,33 @@ test('client：页面能headless渲染一次（防 hook 里引用后声明的变
   assert.equal(element.props.className, 'lkb-root')
 })
 
+test('client：地域树把「只判到省级」的行也建成节点（湖南省不再消失）', async () => {
+  const { module } = await loadClientModule()
+  const build = module.__regionTree
+  assert.equal(typeof build, 'function')
+  const rows = [
+    { province: '湖南省', city: '常德市', county: '' },
+    { province: '湖南省', city: '常德市', county: '' },
+    { province: '湖南省', city: '长沙市', county: '' },
+    // 只校正到省级的文件：以前会被 continue 丢掉，湖南省跟着少算甚至消失。
+    { province: '湖南省', city: '', county: '' },
+    { province: '福建省', city: '宁德市', county: '福安市' },
+    { province: '', city: '', county: '' },
+  ]
+  const tree = build(rows, null)
+  assert.equal(tree.length, 2, '应只有湖南省与福建省两个省节点')
+  const hunan = tree.find((node) => node.name === '湖南省')
+  assert.ok(hunan, '湖南省节点必须存在')
+  assert.equal(hunan.count, 4, '省级节点数量应包含只判到省级的文件')
+  assert.equal(hunan.children.length, 2, '湖南省下面应有常德市与长沙市')
+  assert.equal(hunan.children.find((node) => node.name === '常德市').count, 2)
+  const fujian = tree.find((node) => node.name === '福建省')
+  assert.equal(fujian.children[0].name, '宁德市')
+  assert.equal(fujian.children[0].children[0].name, '福安市')
+  const seed = [{ name: '江苏省', count: 9, children: [] }]
+  assert.equal(build([], seed), seed, '没有行时回退宿主给的树')
+})
+
 let failed = 0
 for (const [name, fn] of tests) {
   try {
