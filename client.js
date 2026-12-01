@@ -1084,11 +1084,14 @@ window.__ModuleLoader__.load({
       }, [tab, styleTree, loadStyle])
 
       const toggleBatchKind = useCallback((kind) => {
-        setStyleBatchKind((previous) => (previous === kind ? '' : kind))
-        setStyleBatchKeys([])
+        // Switching between 作者 / 地域 keeps the current selection, so the same
+        // batch can be given both an author and a region without re-selecting.
+        const turningOff = styleBatchKind === kind
+        setStyleBatchKind(turningOff ? '' : kind)
         setStyleBatchValue('')
         setStyleError('')
-      }, [])
+        if (turningOff) setStyleBatchKeys([])
+      }, [styleBatchKind])
 
       const toggleBatchKey = useCallback((key) => {
         setStyleBatchKeys((previous) => (
@@ -2538,7 +2541,7 @@ window.__ModuleLoader__.load({
         return h(
           'div',
           { className: 'lkb-batchbar' },
-          h('span', { className: 'lkb-gene-count' }, `已选 ${total} 篇`),
+          h('span', { className: 'lkb-gene-count' }, `已选 ${total} 篇 · 改成${label}`),
           h('input', {
             className: 'lkb-edit-input lkb-batch-input',
             list: kind === 'author' ? 'lkb-author-list' : 'lkb-region-list',
@@ -2705,13 +2708,18 @@ window.__ModuleLoader__.load({
                   className: `lkb-btn${styleBatchKind === 'region' ? ' primary' : ' ghost'}`,
                   disabled: Boolean(busy),
                   onClick: () => toggleBatchKind('region'),
-                }, styleBatchKind === 'region' ? '退出多选' : '多选标地域'),
+                }, styleBatchKind === 'region' ? '退出多选' : '多选改地域'),
+                h('button', {
+                  className: `lkb-btn${styleBatchKind === 'author' ? ' primary' : ' ghost'}`,
+                  disabled: Boolean(busy),
+                  onClick: () => toggleBatchKind('author'),
+                }, styleBatchKind === 'author' ? '退出多选' : '多选改作者'),
                 h('span', { className: 'lkb-kicker' },
                   styleAuthorIndex === null
                     ? '只认「姓名（日期）」「——姓名」「作者：姓名」这类落款；目录名、简历字段、汇编资料不再算作者。'
                     : `已识别 ${styleAuthorIndex.length} 位作者，展开可看名下文件并直接改作者；下面还有「作者未识别」一组，可在那里逐篇补署。`),
               ),
-              styleBatchKind === 'region' && styleAuthorIndex !== null ? batchBar('region') : null,
+              styleBatchKind ? batchBar(styleBatchKind) : null,
               styleAuthorIndex === null
                 ? null
                 : h('div', { className: 'lkb-tree' },
@@ -2813,13 +2821,18 @@ window.__ModuleLoader__.load({
                   className: `lkb-btn${styleBatchKind === 'author' ? ' primary' : ' ghost'}`,
                   disabled: Boolean(busy),
                   onClick: () => toggleBatchKind('author'),
-                }, styleBatchKind === 'author' ? '退出多选' : '多选标作者'),
+                }, styleBatchKind === 'author' ? '退出多选' : '多选改作者'),
+                h('button', {
+                  className: `lkb-btn${styleBatchKind === 'region' ? ' primary' : ' ghost'}`,
+                  disabled: Boolean(busy),
+                  onClick: () => toggleBatchKind('region'),
+                }, styleBatchKind === 'region' ? '退出多选' : '多选改地域'),
                 h('span', { className: 'lkb-kicker' },
                   styleRegionTree
                     ? `按「文件名/目录为主、开头段落为辅」判到省-设区市-县；已勾选 ${styleRegions.length} 个节点（父节点包含所有下级）。点文件夹图标展开可看到文件并直接改地域。`
                     : '首次归类要读一遍语料（约 1–2 分钟）；勾父节点等于勾它下面全部地域。'),
               ),
-              styleBatchKind === 'author' && styleRegionTree ? batchBar('author') : null,
+              styleBatchKind ? batchBar(styleBatchKind) : null,
               styleRegionTreeLive?.length || styleRows?.length
                 ? h('div', { className: 'lkb-tree' },
                     ...renderRegionRows(styleRegionTreeLive, 0, styleRegions, toggleStyleRegion, {
