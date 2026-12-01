@@ -146,6 +146,12 @@ window.__ModuleLoader__.load({
 .lkb-line{color:var(--dsw-alias-label-secondary);user-select:none;display:inline-block;width:3.4em;text-align:right;margin-right:10px}
 .lkb-link{color:var(--dsw-alias-brand-primary);cursor:pointer;background:none;border:0;padding:0;font-size:12px;font-family:inherit;text-decoration:underline}
 .lkb-check{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--dsw-alias-label-primary);margin:8px 0}.lkb-check input{width:16px;height:16px}.lkb-lib-row{display:grid;grid-template-columns:140px 1fr auto;gap:8px;align-items:center;margin:6px 0}.lkb-lib-add{display:grid;grid-template-columns:minmax(110px,1fr) minmax(160px,1.6fr) auto auto;gap:8px;margin-top:10px}
+.lkb-trow{display:flex;align-items:center;gap:6px;margin:2px 0}
+.lkb-twist{flex:none;width:18px;height:18px;display:inline-flex;align-items:center;justify-content:center;background:transparent;border:0;padding:0;color:var(--dsw-alias-label-secondary);font-size:11px;line-height:1;cursor:pointer;border-radius:4px}
+.lkb-twist:hover{color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-bg-layer-2)}
+.lkb-twist:focus-visible{outline:1px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.lkb-twist-space{flex:none;width:18px}
+.lkb-trow .lkb-check{margin:0}
 .lkb-textarea{width:100%;box-sizing:border-box;margin:0 0 10px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:6px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:1.5;resize:vertical}
 .lkb-textarea:focus{outline:none;border-color:var(--dsw-alias-brand-primary)}
 .lkb-group-title{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:18px 0 8px;font-size:12px;font-weight:600;letter-spacing:.03em;color:var(--dsw-alias-label-primary);border-bottom:1px solid var(--dsw-alias-border-l1);padding-bottom:5px}
@@ -240,9 +246,30 @@ window.__ModuleLoader__.load({
       return out
     }
 
+    /** The little ▸/▾ toggle that reveals children; trees start collapsed. */
+    function Twist({ open, onClick, label }) {
+      return h(
+        'button',
+        {
+          type: 'button',
+          className: 'lkb-twist',
+          'aria-expanded': open ? 'true' : 'false',
+          'aria-label': `${open ? '收起' : '展开'}${label}`,
+          onClick: (event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            onClick()
+          },
+        },
+        open ? '▾' : '▸',
+      )
+    }
+
     /**
      * Render one directory (checkbox = select/deselect everything below) and its
      * children. The directory checkbox is tri-state, hence the ref function.
+     * Children only appear once the directory is expanded; typing in the filter
+     * box force-expands everything so matches are visible.
      */
     function renderFileRows(node, depth, ctx) {
       const rows = []
@@ -250,36 +277,48 @@ window.__ModuleLoader__.load({
       for (const dir of dirs) {
         const paths = collectDirFiles(dir)
         const picked = paths.filter((item) => ctx.fileSet.has(item)).length
+        const openKey = `f:${dir.path}`
+        const open = ctx.forceOpen || Boolean(ctx.openSet[openKey])
         rows.push(
           h(
-            'label',
-            { key: `dir:${dir.path}`, className: 'lkb-check', style: { paddingLeft: `${depth * 14}px` } },
-            h('input', {
-              type: 'checkbox',
-              checked: paths.length > 0 && picked === paths.length,
-              ref: (element) => {
-                if (element) element.indeterminate = picked > 0 && picked < paths.length
-              },
-              onChange: (event) => ctx.onDir(dir, event.target.checked),
-            }),
-            h('span', null, `${dir.name}（${paths.length}）`),
+            'div',
+            { key: `dir:${dir.path}`, className: 'lkb-trow', style: { paddingLeft: `${depth * 14}px` } },
+            h(Twist, { open, onClick: () => ctx.onToggle(openKey), label: dir.name }),
+            h(
+              'label',
+              { className: 'lkb-check' },
+              h('input', {
+                type: 'checkbox',
+                checked: paths.length > 0 && picked === paths.length,
+                ref: (element) => {
+                  if (element) element.indeterminate = picked > 0 && picked < paths.length
+                },
+                onChange: (event) => ctx.onDir(dir, event.target.checked),
+              }),
+              h('span', null, `${dir.name}（${paths.length}）`),
+            ),
           ),
         )
-        rows.push(...renderFileRows(dir, depth + 1, ctx))
+        if (open) rows.push(...renderFileRows(dir, depth + 1, ctx))
       }
       for (const file of node.files) {
         const row = ctx.fileIndex.get(`${file.libraryId}|${file.path}`)
         const region = row ? [row.province, row.city, row.county].filter(Boolean).join('/') : ''
         rows.push(
           h(
-            'label',
-            { key: `file:${file.path}`, className: 'lkb-check', style: { paddingLeft: `${(depth + 1) * 14}px` } },
-            h('input', {
-              type: 'checkbox',
-              checked: ctx.fileSet.has(file.path),
-              onChange: (event) => ctx.onFile(file, event.target.checked),
-            }),
-            h('span', null, baseName(file.path)),
+            'div',
+            { key: `file:${file.path}`, className: 'lkb-trow', style: { paddingLeft: `${(depth + 1) * 14}px` } },
+            h('span', { className: 'lkb-twist-space', 'aria-hidden': 'true' }),
+            h(
+              'label',
+              { className: 'lkb-check' },
+              h('input', {
+                type: 'checkbox',
+                checked: ctx.fileSet.has(file.path),
+                onChange: (event) => ctx.onFile(file, event.target.checked),
+              }),
+              h('span', null, baseName(file.path)),
+            ),
             row?.author
               ? h('span', { className: 'lkb-kicker' }, ` · ${row.author}${row.overridden ? '（已校正）' : ''}`)
               : null,
@@ -302,23 +341,33 @@ window.__ModuleLoader__.load({
     }
 
     /** Province → city → county checkboxes; values are "省/市/县" keys. */
-    function renderRegionRows(nodes, depth, selected, onToggle, prefix = '') {
+    function renderRegionRows(nodes, depth, selected, onToggle, ctx, prefix = '') {
       const rows = []
       for (const node of nodes ?? []) {
         const key = prefix ? `${prefix}/${node.name}` : node.name
+        const openKey = `r:${key}`
+        const children = node.children ?? []
+        const open = (ctx.forceOpen || Boolean(ctx.openSet[openKey])) && children.length > 0
         rows.push(
           h(
-            'label',
-            { key: `region:${key}`, className: 'lkb-check', style: { paddingLeft: `${depth * 14}px` } },
-            h('input', {
-              type: 'checkbox',
-              checked: selected.includes(key),
-              onChange: (event) => onToggle(key, event.target.checked),
-            }),
-            h('span', null, `${node.name}（${node.count}）`),
+            'div',
+            { key: `region:${key}`, className: 'lkb-trow', style: { paddingLeft: `${depth * 14}px` } },
+            children.length > 0
+              ? h(Twist, { open, onClick: () => ctx.onToggle(openKey), label: key })
+              : h('span', { className: 'lkb-twist-space', 'aria-hidden': 'true' }),
+            h(
+              'label',
+              { className: 'lkb-check' },
+              h('input', {
+                type: 'checkbox',
+                checked: selected.includes(key),
+                onChange: (event) => onToggle(key, event.target.checked),
+              }),
+              h('span', null, `${node.name}（${node.count}）`),
+            ),
           ),
         )
-        rows.push(...renderRegionRows(node.children, depth + 1, selected, onToggle, key))
+        if (open) rows.push(...renderRegionRows(children, depth + 1, selected, onToggle, ctx, key))
       }
       return rows
     }
@@ -438,6 +487,7 @@ window.__ModuleLoader__.load({
       const [styleRegions, setStyleRegions] = useState([])
       const [styleRegionTree, setStyleRegionTree] = useState(null)
       const [styleRows, setStyleRows] = useState(null)
+      const [styleOpen, setStyleOpen] = useState({})
       const [styleScannedAt, setStyleScannedAt] = useState('')
       const [styleJob, setStyleJob] = useState(null)
       const [styleResult, setStyleResult] = useState(null)
@@ -466,6 +516,21 @@ window.__ModuleLoader__.load({
 
       const styleFileTree = useMemo(() => buildFileTree(styleFilesFiltered), [styleFilesFiltered])
       const styleFileSet = useMemo(() => new Set(styleFiles), [styleFiles])
+
+      // Author → its documents, so the author list can expand into a file tree.
+      const styleAuthorFiles = useMemo(() => {
+        const map = new Map()
+        for (const row of styleRows ?? []) {
+          if (!row.author) continue
+          if (!map.has(row.author)) map.set(row.author, [])
+          map.get(row.author).push(row)
+        }
+        return map
+      }, [styleRows])
+
+      const toggleStyleOpen = (key) => {
+        setStyleOpen((previous) => ({ ...previous, [key]: !previous[key] }))
+      }
 
       const toggleStyleFile = (file, checked) => {
         setStyleFiles((previous) =>
@@ -2085,6 +2150,9 @@ window.__ModuleLoader__.load({
                       ...renderFileRows(styleFileTree, 0, {
                         fileSet: styleFileSet,
                         fileIndex: styleFileIndex,
+                        openSet: styleOpen,
+                        onToggle: toggleStyleOpen,
+                        forceOpen: styleFileQuery.trim().length > 0,
                         onFile: toggleStyleFile,
                         onDir: toggleStyleDir,
                         onFixAuthor: (row) => {
@@ -2124,21 +2192,52 @@ window.__ModuleLoader__.load({
                       : styleAuthorIndex.map((author) => {
                           const level = author.confidence ?? 'medium'
                           const low = level === 'low'
+                          const files = styleAuthorFiles.get(author.name) ?? []
+                          const openKey = `a:${author.name}`
+                          const open = Boolean(styleOpen[openKey]) && files.length > 0
                           return h(
-                            'label',
-                            { key: author.name, className: 'lkb-check' },
-                            h('input', {
-                              type: 'checkbox',
-                              checked: styleAuthors.includes(author.name),
-                              onChange: (event) => {
-                                setStyleAuthors((previous) =>
-                                  event.target.checked ? [...previous, author.name] : previous.filter((item) => item !== author.name),
-                                )
-                              },
-                            }),
-                            h('span', null, `${author.name}（${author.count} 篇）`),
-                            h('span', { className: 'lkb-kicker' },
-                              ` · 置信度${level === 'high' ? '高' : level === 'medium' ? '中' : low ? '低（需核实）' : '—'}`),
+                            'div',
+                            { key: `author:${author.name}` },
+                            h(
+                              'div',
+                              { className: 'lkb-trow' },
+                              files.length > 0
+                                ? h(Twist, { open, onClick: () => toggleStyleOpen(openKey), label: author.name })
+                                : h('span', { className: 'lkb-twist-space', 'aria-hidden': 'true' }),
+                              h(
+                                'label',
+                                { className: 'lkb-check' },
+                                h('input', {
+                                  type: 'checkbox',
+                                  checked: styleAuthors.includes(author.name),
+                                  onChange: (event) => {
+                                    setStyleAuthors((previous) =>
+                                      event.target.checked ? [...previous, author.name] : previous.filter((item) => item !== author.name),
+                                    )
+                                  },
+                                }),
+                                h('span', null, `${author.name}（${author.count} 篇）`),
+                                h('span', { className: 'lkb-kicker' },
+                                  ` · 置信度${level === 'high' ? '高' : level === 'medium' ? '中' : low ? '低（需核实）' : '—'}`),
+                              ),
+                            ),
+                            open
+                              ? h('div', null, ...files.map((row) => {
+                                  const region = [row.province, row.city, row.county].filter(Boolean).join('/')
+                                  return h(
+                                    'div',
+                                    { key: `authorfile:${row.libraryId}|${row.path}`, className: 'lkb-trow' },
+                                    h('span', { className: 'lkb-twist-space', 'aria-hidden': 'true' }),
+                                    h('button', {
+                                      type: 'button',
+                                      className: 'lkb-link',
+                                      style: { wordBreak: 'break-all', textAlign: 'left' },
+                                      onClick: () => openDoc(row.path, 1, row.libraryId),
+                                    }, row.path),
+                                    region ? h('span', { className: 'lkb-kicker' }, ` · ${region}`) : null,
+                                  )
+                                }))
+                              : null,
                           )
                         }),
                   ),
@@ -2163,7 +2262,11 @@ window.__ModuleLoader__.load({
               ),
               styleRegionTree?.length
                 ? h('div', { className: 'lkb-tree' },
-                    ...renderRegionRows(styleRegionTree, 0, styleRegions, toggleStyleRegion),
+                    ...renderRegionRows(styleRegionTree, 0, styleRegions, toggleStyleRegion, {
+                      openSet: styleOpen,
+                      onToggle: toggleStyleOpen,
+                      forceOpen: false,
+                    }),
                   )
                 : null,
             )
