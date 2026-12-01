@@ -255,6 +255,52 @@ await test('蒸馏 + 保存 + 读回 + 写成技能（含真实文件）', async
   }
 })
 
+await test('多份基因合并写成一份技能（含取舍规则与顺序）', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-style-'))
+  try {
+    await makeLibrary(root)
+    const libraries = fakeLibraries(root)
+    const options = normalizeConfig({ root, embedding: { provider: 'none' } })
+    const style = createStyleGenome({
+      libraries,
+      getLlm: () => fakeLlm(BATCH_REPLY),
+      options,
+      skillsDir: path.join(root, 'skills'),
+    })
+    const first = await style.saveGenome({ markdown: '## 文风画像\n机关指令型。', oneLine: '公文风', title: '公文风基因' })
+    const second = await style.saveGenome({ markdown: '## 文风画像\n口语宣讲型。', oneLine: '口语风', title: '讲话风基因' })
+    const applied = await style.applySkill({ ids: [first.id, second.id] })
+    assert.equal(applied.genomes.length, 2)
+    const skill = await readFile(applied.file, 'utf8')
+    assert.match(skill, /^---\nname: wenfeng-jiyin/m)
+    assert.match(skill, /文风基因与行文范式（合集）/)
+    assert.match(skill, /## 生效的基因/)
+    assert.match(skill, /1\. 公文风基因——公文风/)
+    assert.match(skill, /2\. 讲话风基因——口语风/)
+    assert.match(skill, /多份基因同时生效时怎么取舍/)
+    assert.match(skill, /## 基因 1：公文风基因/)
+    assert.match(skill, /## 基因 2：讲话风基因/)
+    assert.match(skill, /机关指令型/)
+    assert.match(skill, /口语宣讲型/)
+    assert.match(skill, /使用边界/)
+    // 顺序决定优先级：把 second 提到第一位
+    const swapped = await style.applySkill({ ids: [second.id, first.id] })
+    const swappedSkill = await readFile(swapped.file, 'utf8')
+    assert.match(swappedSkill, /1\. 讲话风基因/)
+    // 一份也能走这条路，且不回退成合集
+    const single = await style.applySkill({ ids: [first.id] })
+    const singleSkill = await readFile(single.file, 'utf8')
+    assert.equal(/合集/.test(singleSkill.split('\n')[1] ?? ''), false)
+    assert.doesNotMatch(singleSkill, /## 生效的基因/)
+    // 一份都不给要报 400
+    await assert.rejects(() => style.applySkill({ ids: [] }), /至少选择一份基因/)
+    // 不存在的 id 报 404
+    await assert.rejects(() => style.applySkill({ ids: ['genome-nope'] }), /没有这个基因/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 await test('模型服务：stream 依赖 this 也能调用（不传裸函数出去）', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-style-'))
   try {

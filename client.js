@@ -167,6 +167,18 @@ window.__ModuleLoader__.load({
 .lkb-textarea:focus{outline:none;border-color:var(--dsw-alias-brand-primary)}
 .lkb-group-title{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:18px 0 8px;font-size:12px;font-weight:600;letter-spacing:.03em;color:var(--dsw-alias-label-primary);border-bottom:1px solid var(--dsw-alias-border-l1);padding-bottom:5px}
 .lkb-group-count{font-weight:400;font-size:11px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
+.lkb-gene-tags{display:flex;flex-wrap:wrap;gap:8px;margin:2px 0 10px}
+.lkb-gene-tag{display:inline-flex;align-items:center;gap:7px;max-width:100%;padding:5px 11px 5px 6px;border:1px solid var(--dsw-alias-border-l1);border-radius:999px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:12.5px;cursor:pointer;transition:border-color .15s ease,background .15s ease}
+.lkb-gene-tag:hover{border-color:var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2)}
+.lkb-gene-tag.on{border-color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-bg-layer-2);box-shadow:inset 0 0 0 1px var(--dsw-alias-brand-primary)}
+.lkb-gene-tag:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.lkb-gene-dot{display:inline-flex;align-items:center;justify-content:center;flex:none;width:16px;height:16px;border-radius:50%;border:1px solid var(--dsw-alias-border-l2);font-size:10px;line-height:1;color:var(--dsw-alias-label-secondary)}
+.lkb-gene-tag.on .lkb-gene-dot{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary)}
+.lkb-gene-name{max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lkb-gene-meta{font-size:11px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
+.lkb-gene-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:4px 0 10px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1)}
+.lkb-gene-count{font-size:12px;font-weight:600;color:var(--dsw-alias-brand-primary);font-variant-numeric:tabular-nums}
+.lkb-gene-order{flex:1 1 220px;min-width:0;font-size:11.5px;color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lkb-cat-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:10px;margin:6px 0 14px}
 .lkb-cat{position:relative;display:flex;flex-direction:column;gap:3px;padding:12px 14px 14px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;cursor:pointer;text-align:left;transition:border-color .15s ease,background .15s ease,transform .15s ease}
 .lkb-cat:hover{border-color:var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);transform:translateY(-1px)}
@@ -631,6 +643,7 @@ window.__ModuleLoader__.load({
       const [styleResult, setStyleResult] = useState(null)
       const [styleEditing, setStyleEditing] = useState('')
       const [styleGenomes, setStyleGenomes] = useState(null)
+      const [styleSelected, setStyleSelected] = useState([])
       const [styleError, setStyleError] = useState('')
       const [styleNotice, setStyleNotice] = useState('')
       const styleJobRef = useRef('')
@@ -1211,12 +1224,14 @@ window.__ModuleLoader__.load({
         }
       }, [styleEditing, styleResult, styleModel])
 
-      const applyStyleGenome = useCallback(async (genome) => {
-        setBusy(`style-apply:${genome.id}`)
+      const applyStyleGenome = useCallback(async (genomeIds) => {
+        const ids = Array.isArray(genomeIds) ? genomeIds : [genomeIds]
+        if (ids.length === 0) return
+        setBusy('style-apply')
         setStyleError('')
         try {
-          const payload = await request('/style/apply', { id: genome.id, skillName: draft?.style?.skillName })
-          setStyleNotice(`已写成技能 ${payload.skill}：${payload.file}\n${payload.note}`)
+          const payload = await request('/style/apply', { ids, skillName: draft?.style?.skillName })
+          setStyleNotice(`${payload.note ?? ''}\n${payload.file}`.trim())
         } catch (failure) {
           setStyleError(String(failure?.message ?? failure))
         } finally {
@@ -1231,12 +1246,21 @@ window.__ModuleLoader__.load({
         try {
           await request('/style/delete', { id: genome.id })
           setStyleGenomes((previous) => (previous ?? []).filter((item) => item.id !== genome.id))
+          setStyleSelected((previous) => previous.filter((id) => id !== genome.id))
           setStyleNotice('已删除。')
         } catch (failure) {
           setStyleError(String(failure?.message ?? failure))
         } finally {
           setBusy('')
         }
+      }, [])
+
+      const toggleStyleSelected = useCallback((genomeId) => {
+        setStyleSelected((previous) => (
+          previous.includes(genomeId)
+            ? previous.filter((id) => id !== genomeId)
+            : [...previous, genomeId]
+        ))
       }, [])
 
       const openDoc = useCallback(async (relativePath, startLine = 1, libraryId) => {
@@ -2650,35 +2674,69 @@ window.__ModuleLoader__.load({
           : null,
         h('div', { className: 'lkb-group-title' },
           h('span', null, '已保存的文风基因'),
-          h('span', { className: 'lkb-group-count' }, `${styleGenomes?.length ?? 0} 份`),
+          h('span', { className: 'lkb-group-count' }, `${styleGenomes?.length ?? 0} 份 · 点标签选多份`),
         ),
         styleGenomes === null
           ? h('div', { className: 'lkb-kicker' }, '读取中…')
-          : styleGenomes.length === 0
-            ? h('div', { className: 'lkb-kicker' }, '还没有保存过基因：上面选好语料与模型，点「蒸馏【文风基因与行文范式】」。')
-            : styleGenomes.map((genome) =>
-                h(
-                  'div',
-                  { key: genome.id, className: 'lkb-item' },
-                  h('div', { className: 'lkb-item-main' },
-                    h('span', { className: 'lkb-item-name' }, genome.title || genome.id),
-                    h('span', { className: 'lkb-item-meta' },
-                      `${genome.corpus?.docs ?? '?'} 篇 · ${genome.model?.model ?? '?'} · ${String(genome.createdAt ?? '').slice(0, 10)}`),
+          : (
+            styleGenomes.length === 0
+              ? h('div', { className: 'lkb-kicker' }, '还没有保存过基因：上面选好语料与模型，点「蒸馏【文风基因与行文范式】」。')
+              : h('div', null,
+                  h('div', { className: 'lkb-gene-tags' },
+                    styleGenomes.map((genome) => {
+                      const chosen = styleSelected.includes(genome.id)
+                      return h(
+                        'button',
+                        {
+                          key: genome.id,
+                          type: 'button',
+                          className: `lkb-gene-tag${chosen ? ' on' : ''}`,
+                          title: [
+                            genome.oneLine || genome.title || genome.id,
+                            `${genome.corpus?.docs ?? '?'} 篇 · ${genome.model?.model ?? '?'} · ${String(genome.createdAt ?? '').slice(0, 10)}`,
+                            chosen ? '再点取消选择' : '点选，可多选',
+                          ].join('\n'),
+                          onClick: () => toggleStyleSelected(genome.id),
+                        },
+                        h('span', { className: 'lkb-gene-dot' }, chosen ? '✓' : '+'),
+                        h('span', { className: 'lkb-gene-name' }, genome.title || genome.id),
+                        h('span', { className: 'lkb-gene-meta' }, `${genome.corpus?.docs ?? '?'} 篇`),
+                      )
+                    }),
                   ),
-                  h('div', { className: 'lkb-item-side' },
-                    h('button', {
-                      className: 'lkb-btn primary',
-                      disabled: Boolean(busy),
-                      onClick: () => applyStyleGenome(genome),
-                    }, busy === `style-apply:${genome.id}` ? '写入中…' : '运用基因'),
-                    h('button', {
-                      className: 'lkb-btn ghost',
-                      disabled: Boolean(busy),
-                      onClick: () => deleteStyleGenome(genome),
-                    }, '删除'),
-                  ),
-                ),
-              ),
+                  styleSelected.length === 0
+                    ? h('div', { className: 'lkb-kicker' }, '选一份或多份基因，下面点「运用选中的基因」写成写作技能；多份时按勾选顺序合并，冲突以靠前的为准。')
+                    : h('div', { className: 'lkb-gene-bar' },
+                        h('span', { className: 'lkb-gene-count' }, `已选 ${styleSelected.length} 份`),
+                        h('span', { className: 'lkb-gene-order' },
+                          styleSelected
+                            .map((id, index) => `${index + 1}. ${styleGenomes.find((item) => item.id === id)?.title ?? id}`)
+                            .join('  ')),
+                        h('button', {
+                          className: 'lkb-btn primary',
+                          disabled: Boolean(busy),
+                          onClick: () => applyStyleGenome(styleSelected),
+                        }, busy === 'style-apply' ? '写入中…' : `运用选中的 ${styleSelected.length} 份基因`),
+                        h('button', {
+                          className: 'lkb-btn ghost',
+                          disabled: Boolean(busy),
+                          onClick: () => setStyleSelected([]),
+                        }, '清空选择'),
+                      ),
+                )
+          ),
+        h('div', { className: 'lkb-row' },
+          h('span', { className: 'lkb-kicker' }, '删除：'),
+          (styleGenomes ?? []).map((genome) =>
+            h('button', {
+              key: genome.id,
+              type: 'button',
+              className: 'lkb-btn ghost',
+              disabled: Boolean(busy),
+              onClick: () => deleteStyleGenome(genome),
+            }, busy === `style-delete:${genome.id}` ? '删除中…' : `删除「${(genome.title || genome.id).slice(0, 14)}」`),
+          ),
+        ),
       )
 
       const body = tab === 'search' ? searchBody : tab === 'packet' ? packetBody : tab === 'style' ? styleBody : tab === 'docs' ? docBody : settingsBody
