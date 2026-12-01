@@ -12,3 +12,5 @@ backup/
 
 # 索引（可重建；需要时用 scripts/backup.ps1 -IncludeIndex 单独备份）
 .dsh-kb/
+
+probe-*.mjs
