@@ -163,6 +163,10 @@ window.__ModuleLoader__.load({
 .lkb-editrow{display:flex;align-items:center;gap:6px;margin:2px 0 4px;flex-wrap:wrap}
 .lkb-edit-input{font:inherit;font-size:12.5px;padding:3px 8px;border:1px solid var(--dsw-alias-border-l1);border-radius:4px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);min-width:220px}
 .lkb-edit-input:focus{outline:none;border-color:var(--dsw-alias-brand-primary)}
+.lkb-batchbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0 10px;padding:8px 10px;border:1px solid var(--dsw-alias-brand-primary);border-radius:6px;background:var(--dsw-alias-bg-layer-1)}
+.lkb-batch-input{min-width:200px;flex:1 1 220px}
+.lkb-batch-check{width:12px;height:12px;margin:0 4px 0 0;flex:0 0 auto;accent-color:var(--dsw-alias-brand-primary)}
+.lkb-trow-on{background:var(--dsw-alias-bg-layer-2);border-radius:4px}
 .lkb-textarea{width:100%;box-sizing:border-box;margin:0 0 10px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:6px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:1.5;resize:vertical}
 .lkb-textarea:focus{outline:none;border-color:var(--dsw-alias-brand-primary)}
 .lkb-group-title{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:18px 0 8px;font-size:12px;font-weight:600;letter-spacing:.03em;color:var(--dsw-alias-label-primary);border-bottom:1px solid var(--dsw-alias-border-l1);padding-bottom:5px}
@@ -411,8 +415,16 @@ window.__ModuleLoader__.load({
       const rows = [
         h(
           'div',
-          { key: `line:${key}`, className: 'lkb-trow', style: synth },
-          h('span', { className: 'lkb-twist-space', 'aria-hidden': 'true' }),
+          { key: `line:${key}`, className: `lkb-trow${ctx.batchSelected?.has(key) ? ' lkb-trow-on' : ''}`, style: synth },
+          ctx.batchOn
+            ? h('input', {
+                type: 'checkbox',
+                className: 'lkb-batch-check',
+                'aria-label': `选中 ${baseName(row.path)}`,
+                checked: Boolean(ctx.batchSelected?.has(key)),
+                onChange: () => ctx.onBatchToggle(key),
+              })
+            : h('span', { className: 'lkb-twist-space', 'aria-hidden': 'true' }),
           h('button', {
             type: 'button',
             className: 'lkb-link lkb-filelink',
@@ -425,7 +437,7 @@ window.__ModuleLoader__.load({
             ? h('span', { className: 'lkb-kicker' }, ` · ${region}`)
             : h('span', { className: 'lkb-kicker lkb-warn' }, ' · 地域未定'),
           row.overridden ? h('span', { className: 'lkb-kicker' }, ' · 已校正') : null,
-          ctx.onEdit
+          ctx.onEdit && !ctx.batchOn
             ? h('button', {
                 type: 'button',
                 className: 'lkb-link lkb-edit-btn',
@@ -438,7 +450,7 @@ window.__ModuleLoader__.load({
             : null,
         ),
       ]
-      const editor = renderEditRow(row, ctx, depth)
+      const editor = ctx.batchOn ? null : renderEditRow(row, ctx, depth)
       if (editor) rows.push(editor)
       return rows
     }
@@ -485,6 +497,14 @@ window.__ModuleLoader__.load({
       return rows
     }
 
+    /** Every "libraryId|path" key under a region node (the node itself + descendants). */
+    function collectRegionKeys(node, prefix, ctx) {
+      const key = prefix ? `${prefix}/${node.name}` : node.name
+      const keys = (ctx.filesByKey?.get(key) ?? []).map((row) => `${row.libraryId}|${row.path}`)
+      for (const child of node.children ?? []) keys.push(...collectRegionKeys(child, key, ctx))
+      return keys
+    }
+
     /** Province → city → county checkboxes; values are "省/市/县" keys. */
     function renderRegionRows(nodes, depth, selected, onToggle, ctx, prefix = '') {
       const rows = []
@@ -512,6 +532,17 @@ window.__ModuleLoader__.load({
               }),
               h('span', null, `${node.name}（${node.count}）`),
             ),
+            ctx.batchOn
+              ? h('button', {
+                  type: 'button',
+                  className: 'lkb-link lkb-edit-btn',
+                  onClick: (event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    ctx.onBatchAdd(collectRegionKeys(node, prefix, ctx))
+                  },
+                }, '选整组')
+              : null,
           ),
         )
         if (open) {
@@ -644,6 +675,11 @@ window.__ModuleLoader__.load({
       const [styleEditing, setStyleEditing] = useState('')
       const [styleGenomes, setStyleGenomes] = useState(null)
       const [styleSelected, setStyleSelected] = useState([])
+      // Batch correction: while on, every file row in the active tree grows a
+      // checkbox and one value is written to all selected rows in a single API call.
+      const [styleBatchKind, setStyleBatchKind] = useState('')
+      const [styleBatchKeys, setStyleBatchKeys] = useState([])
+      const [styleBatchValue, setStyleBatchValue] = useState('')
       const [styleError, setStyleError] = useState('')
       const [styleNotice, setStyleNotice] = useState('')
       const styleJobRef = useRef('')
@@ -696,6 +732,14 @@ window.__ModuleLoader__.load({
       // otherwise 800+ unnamed files would be invisible and unreachable.
       const styleNoAuthor = useMemo(() => (styleRows ?? []).filter((row) => !row.author), [styleRows])
       const styleNoRegion = useMemo(() => (styleRows ?? []).filter((row) => !row.province), [styleRows])
+
+      const batchSelectedKeys = useMemo(() => new Set(styleBatchKeys), [styleBatchKeys])
+      const batchProps = useMemo(() => ({
+        batchOn: Boolean(styleBatchKind),
+        batchSelected: batchSelectedKeys,
+        onBatchToggle: toggleBatchKey,
+        onBatchAdd: addBatchKeys,
+      }), [styleBatchKind, batchSelectedKeys, toggleBatchKey, addBatchKeys])
 
       /** Rebuild the region tree locally from the rows, so edits show instantly. */
       const styleRegionTreeLive = useMemo(() => {
@@ -1032,6 +1076,117 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (tab === 'style' && styleTree === null) void loadStyle()
       }, [tab, styleTree, loadStyle])
+
+      const toggleBatchKind = useCallback((kind) => {
+        setStyleBatchKind((previous) => (previous === kind ? '' : kind))
+        setStyleBatchKeys([])
+        setStyleBatchValue('')
+        setStyleError('')
+      }, [])
+
+      const toggleBatchKey = useCallback((key) => {
+        setStyleBatchKeys((previous) => (
+          previous.includes(key) ? previous.filter((item) => item !== key) : [...previous, key]
+        ))
+      }, [])
+
+      const addBatchKeys = useCallback((keys) => {
+        setStyleBatchKeys((previous) => {
+          const merged = new Set(previous)
+          for (const key of keys) merged.add(key)
+          return [...merged]
+        })
+      }, [])
+
+      const commitBatch = useCallback(async () => {
+        const kind = styleBatchKind
+        if (!kind) return
+        if (styleBatchKeys.length === 0) {
+          setStyleError('先勾选要一起改的文件。')
+          return
+        }
+        const value = styleBatchValue.trim()
+        const parts = value.split('/').map((part) => part.trim())
+        const [province = '', city = '', county = ''] = parts
+        if (kind === 'region' && ((city && !province) || (county && !city))) {
+          setStyleError('地域要按「省 / 设区市 / 县（市、区）」顺序逐级填写，例如 福建省/宁德市/福安市。')
+          return
+        }
+        if (kind === 'author' && !value) {
+          setStyleError('作者名不能为空；要撤销人工校正请用「清除校正」。')
+          return
+        }
+        const items = styleBatchKeys.map((key) => {
+          const cut = key.indexOf('|')
+          return { libraryId: key.slice(0, cut), path: key.slice(cut + 1) }
+        })
+        setBusy('style-batch')
+        setStyleError('')
+        try {
+          const payload = await request('/style/batch', { kind, items, value }, { timeoutMs: 120000 })
+          const picked = new Set(styleBatchKeys)
+          setStyleRows((previous) =>
+            (previous ?? []).map((item) => {
+              const key = `${item.libraryId}|${item.path}`
+              if (!picked.has(key)) return item
+              if (kind === 'author') {
+                return { ...item, author: value, overridden: true, confidence: 'high', basis: '人工校正' }
+              }
+              const level = county ? '县级' : city ? '市级' : province ? '省级' : '未定'
+              return {
+                ...item,
+                province,
+                city,
+                county,
+                regionLevel: level,
+                regionBasis: province ? '人工校正' : '',
+                overridden: Boolean(province) || Boolean(item.overridden),
+              }
+            }),
+          )
+          setStyleNotice(
+            `已把 ${payload.updated} 篇的${kind === 'author' ? '作者' : '地域'}设为 ${
+              kind === 'author' ? value : parts.filter(Boolean).join('/')
+            }（写入 .dsh-kb/style/author-overrides.json，重扫不会丢）。`,
+          )
+          setStyleBatchKeys([])
+          setStyleBatchValue('')
+        } catch (failure) {
+          setStyleError(String(failure?.message ?? failure))
+        } finally {
+          setBusy('')
+        }
+      }, [styleBatchKind, styleBatchKeys, styleBatchValue])
+
+      const clearBatch = useCallback(async () => {
+        if (styleBatchKeys.length === 0 || !styleBatchKind) return
+        const kind = styleBatchKind
+        const label = kind === 'author' ? '作者' : '地域'
+        if (!window.confirm(`清除这 ${styleBatchKeys.length} 篇的人工${label}校正，回到自动判定？`)) return
+        const items = styleBatchKeys.map((key) => {
+          const cut = key.indexOf('|')
+          return { libraryId: key.slice(0, cut), path: key.slice(cut + 1) }
+        })
+        setBusy('style-batch')
+        setStyleError('')
+        try {
+          const payload = await request('/style/batch', { kind, items, value: '' }, { timeoutMs: 120000 })
+          const picked = new Set(styleBatchKeys)
+          setStyleRows((previous) =>
+            (previous ?? []).map((item) => {
+              if (!picked.has(`${item.libraryId}|${item.path}`)) return item
+              if (kind === 'author') return { ...item, author: '', overridden: false, basis: '' }
+              return { ...item, province: '', city: '', county: '', regionLevel: '未定', regionBasis: '' }
+            }),
+          )
+          setStyleNotice(`已清除 ${payload.updated} 篇的人工${label}校正（重扫后按自动判定）。`)
+          setStyleBatchKeys([])
+        } catch (failure) {
+          setStyleError(String(failure?.message ?? failure))
+        } finally {
+          setBusy('')
+        }
+      }, [styleBatchKeys, styleBatchKind])
 
       const scanAuthors = useCallback(async (force) => {
         setBusy('style-authors')
@@ -2362,6 +2517,47 @@ window.__ModuleLoader__.load({
       const styleModelChoices =
         styleProviders.find((item) => item.provider === styleModel.provider)?.models ?? []
 
+      /** Bar for batch edits: one value written to every checked file at once. */
+      const batchBar = (kind) => {
+        const label = kind === 'author' ? '作者' : '地域'
+        const total = styleBatchKeys.length
+        return h(
+          'div',
+          { className: 'lkb-batchbar' },
+          h('span', { className: 'lkb-gene-count' }, `已选 ${total} 篇`),
+          h('input', {
+            className: 'lkb-edit-input lkb-batch-input',
+            list: kind === 'author' ? 'lkb-author-list' : 'lkb-region-list',
+            value: styleBatchValue,
+            placeholder: kind === 'author' ? '作者名，如 叶其发' : '福建省/宁德市/福安市',
+            'aria-label': `把这 ${total} 篇的${label}设为`,
+            onChange: (event) => setStyleBatchValue(event.target.value),
+            onKeyDown: (event) => {
+              if (event.key === 'Enter') void commitBatch()
+              if (event.key === 'Escape') setStyleBatchKeys([])
+            },
+          }),
+          h('button', {
+            type: 'button',
+            className: 'lkb-btn primary',
+            disabled: Boolean(busy) || total === 0,
+            onClick: () => void commitBatch(),
+          }, busy === 'style-batch' ? '写入中…' : `设为${label}`),
+          h('button', {
+            type: 'button',
+            className: 'lkb-btn ghost',
+            disabled: Boolean(busy) || total === 0,
+            onClick: () => void clearBatch(),
+          }, '清除校正'),
+          h('button', {
+            type: 'button',
+            className: 'lkb-btn ghost',
+            disabled: total === 0,
+            onClick: () => setStyleBatchKeys([]),
+          }, '清空选择'),
+        )
+      }
+
       const styleBody = h(
         'div',
         null,
@@ -2491,11 +2687,17 @@ window.__ModuleLoader__.load({
                   disabled: Boolean(busy),
                   onClick: () => scanAuthors(styleAuthorIndex !== null),
                 }, busy === 'style-authors' ? '扫描中…' : styleAuthorIndex === null ? '扫描作者' : '重新扫描'),
+                h('button', {
+                  className: `lkb-btn${styleBatchKind === 'region' ? ' primary' : ' ghost'}`,
+                  disabled: Boolean(busy),
+                  onClick: () => toggleBatchKind('region'),
+                }, styleBatchKind === 'region' ? '退出多选' : '多选标地域'),
                 h('span', { className: 'lkb-kicker' },
                   styleAuthorIndex === null
                     ? '只认「姓名（日期）」「——姓名」「作者：姓名」这类落款；目录名、简历字段、汇编资料不再算作者。'
                     : `已识别 ${styleAuthorIndex.length} 位作者，展开可看名下文件并直接改作者；下面还有「作者未识别」一组，可在那里逐篇补署。`),
               ),
+              styleBatchKind === 'region' && styleAuthorIndex !== null ? batchBar('region') : null,
               styleAuthorIndex === null
                 ? null
                 : h('div', { className: 'lkb-tree' },
@@ -2532,6 +2734,17 @@ window.__ModuleLoader__.load({
                                 h('span', { className: 'lkb-kicker' },
                                   ` · 置信度${level === 'high' ? '高' : level === 'medium' ? '中' : low ? '低（需核实）' : '—'}`),
                               ),
+                              batchProps.batchOn && files.length > 0
+                                ? h('button', {
+                                    type: 'button',
+                                    className: 'lkb-link lkb-edit-btn',
+                                    onClick: (event) => {
+                                      event.preventDefault()
+                                      event.stopPropagation()
+                                      addBatchKeys(files.map((row) => `${row.libraryId}|${row.path}`))
+                                    },
+                                  }, `选全部 ${files.length} 篇`)
+                                : null,
                             ),
                             open
                               ? h('div', null, ...files.flatMap((row) =>
@@ -2545,6 +2758,7 @@ window.__ModuleLoader__.load({
                                     onEditValue: setStyleEditValueState,
                                     onCommit: commitStyleEdit,
                                     onCancel: endStyleEdit,
+                                    ...batchProps,
                                   }, 2),
                                 ))
                               : null,
@@ -2563,6 +2777,7 @@ window.__ModuleLoader__.load({
                           onEditValue: setStyleEditValueState,
                           onCommit: commitStyleEdit,
                           onCancel: endStyleEdit,
+                          ...batchProps,
                         })
                       : [],
                   ),
@@ -2580,11 +2795,17 @@ window.__ModuleLoader__.load({
                   disabled: Boolean(busy),
                   onClick: () => scanAuthors(styleAuthorIndex !== null),
                 }, busy === 'style-authors' ? '归类中…' : styleRegionTree ? '重新归类' : '扫描地域'),
+                h('button', {
+                  className: `lkb-btn${styleBatchKind === 'author' ? ' primary' : ' ghost'}`,
+                  disabled: Boolean(busy),
+                  onClick: () => toggleBatchKind('author'),
+                }, styleBatchKind === 'author' ? '退出多选' : '多选标作者'),
                 h('span', { className: 'lkb-kicker' },
                   styleRegionTree
                     ? `按「文件名/目录为主、开头段落为辅」判到省-设区市-县；已勾选 ${styleRegions.length} 个节点（父节点包含所有下级）。点文件夹图标展开可看到文件并直接改地域。`
                     : '首次归类要读一遍语料（约 1–2 分钟）；勾父节点等于勾它下面全部地域。'),
               ),
+              styleBatchKind === 'author' && styleRegionTree ? batchBar('author') : null,
               styleRegionTreeLive?.length || styleRows?.length
                 ? h('div', { className: 'lkb-tree' },
                     ...renderRegionRows(styleRegionTreeLive, 0, styleRegions, toggleStyleRegion, {
@@ -2601,6 +2822,7 @@ window.__ModuleLoader__.load({
                       onEditValue: setStyleEditValueState,
                       onCommit: commitStyleEdit,
                       onCancel: endStyleEdit,
+                      ...batchProps,
                     }),
                     ...renderFileGroup('no-region', '地域未归类', styleNoRegion, {
                       openSet: styleOpen,
@@ -2614,6 +2836,7 @@ window.__ModuleLoader__.load({
                       onEditValue: setStyleEditValueState,
                       onCommit: commitStyleEdit,
                       onCancel: endStyleEdit,
+                      ...batchProps,
                     }),
                   )
                 : null,

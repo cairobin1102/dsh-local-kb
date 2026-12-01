@@ -625,5 +625,87 @@ await test('api：/style/region 手工改地域，重扫后以人工为准，空
   }
 })
 
+await test('api：/style/batch 一次批量改作者与地域，层级校验与空值清除', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-style-batch-'))
+  try {
+    await makeLibrary(root)
+    const libraries = fakeLibraries(root)
+    const options = normalizeConfig({ root, embedding: { provider: 'none' } })
+    const style = createStyleGenome({
+      libraries,
+      getLlm: () => fakeLlm(BATCH_REPLY),
+      options,
+      skillsDir: path.join(root, 'skills'),
+    })
+    const api = createApi({
+      ctx: {},
+      kb: libraries,
+      secrets: { available: false, describe: () => ({}) },
+      options,
+      settings: { available: () => false, save: async () => {} },
+      style,
+    })
+    const index = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/index', body: { force: true, rows: true } })
+    assert.equal(index.status, 200)
+    const rows = index.body.documents.slice(0, 2)
+    assert.equal(rows.length, 2)
+    const items = rows.map((row) => ({ libraryId: row.libraryId, path: row.path }))
+
+    // 批量标作者
+    const byAuthor = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/batch', body: { kind: 'author', items, value: '张三' } })
+    assert.equal(byAuthor.status, 200)
+    assert.equal(byAuthor.body.updated, 2)
+    const afterAuthor = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/index', body: { force: true, rows: true } })
+    for (const row of rows) {
+      const hit = afterAuthor.body.documents.find((item) => item.path === row.path && item.libraryId === row.libraryId)
+      assert.equal(hit.author, '张三')
+      assert.equal(hit.confidence, 'high')
+    }
+
+    // 批量标地域（三级）
+    const byRegion = await api.invoke({
+      method: 'POST',
+      pathname: '/api/local-kb/style/batch',
+      body: { kind: 'region', items, value: '福建省/宁德市/霞浦县' },
+    })
+    assert.equal(byRegion.status, 200)
+    assert.equal(byRegion.body.updated, 2)
+    const afterRegion = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/index', body: { force: true, rows: true } })
+    for (const row of rows) {
+      const hit = afterRegion.body.documents.find((item) => item.path === row.path && item.libraryId === row.libraryId)
+      assert.equal(hit.county, '霞浦县')
+      assert.equal(hit.regionLevel, '县级')
+    }
+
+    // 只写一级 = 省级（层级顺序错误由 /style/region 覆盖）
+    const provincial = await api.invoke({
+      method: 'POST',
+      pathname: '/api/local-kb/style/batch',
+      body: { kind: 'region', items, value: '江苏省' },
+    })
+    assert.equal(provincial.status, 200)
+    const afterProvince = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/index', body: { force: true, rows: true } })
+    const provinceRow = afterProvince.body.documents.find((item) => item.path === rows[0].path && item.libraryId === rows[0].libraryId)
+    assert.equal(provinceRow.province, '江苏省')
+    assert.equal(provinceRow.regionLevel, '省级')
+
+    // 空 items 要拒绝
+    const empty = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/batch', body: { kind: 'author', items: [], value: '李四' } })
+    assert.equal(empty.status, 400)
+    assert.match(empty.body.error, /没有选中/)
+
+    // 空值 = 清除校正，回到自动判定
+    const cleared = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/batch', body: { kind: 'author', items, value: '' } })
+    assert.equal(cleared.status, 200)
+    assert.equal(cleared.body.cleared, true)
+    assert.equal(cleared.body.updated, 2)
+    const final = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/index', body: { force: true, rows: true } })
+    const restored = final.body.documents.find((item) => item.path === rows[0].path && item.libraryId === rows[0].libraryId)
+    assert.notEqual(restored.author, '张三')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 console.log(`\n${passed}/${passed + failures.length} passed`)
 if (failures.length > 0) process.exitCode = 1
