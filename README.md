@@ -140,6 +140,38 @@
 
 地名表可以按自己的库改：路径里出现本地地名 → 本地；没出现就看正文里本地与外地的提及次数，本地不少于外地才算本地；只有外地 → 标「外地」并给出名字。启发式判定，不确定时偏保守（宁可多标一条 ⚠外地，也不要漏）。
 
+### 文风基因（从语料里蒸「怎么写」）
+
+素材包解决「写什么」，文风基因解决「怎么写」。面板「文风基因」页与 `kb_style` 工具从语料里蒸馏一套可复用的行文范式，再写成一份 DSH 本地技能（默认 `~/.dsh/skills/wenfeng-jiyin/SKILL.md`），gongwen（公文写作）模式可以直接加载。
+
+蒸馏分两阶段：先按批提炼句长与句式、段落推进、篇章骨架、标题句式、修辞语势、数据口径、词汇表、禁忌、范句九个字段，再合并成一份基因（一句话画像 + 十个二级章节），并附三条可模仿的范句。提示词明确要求给数量区间与句式模板、禁止「语言生动、逻辑严密」这类空话。
+
+语料可以按四种范围挑，可多选：
+
+| 范围 | 说明 |
+| --- | --- |
+| 全库 | 整库一起蒸，取 `style.maxDocs` 上限（0 = 全部） |
+| 按文件 | 文件树逐篇勾选，勾目录等于勾它下面全部文件 |
+| 按作者 | 按署名筛（见下），建议只用置信度「高」的 |
+| 按地域 | 按省 → 设区市 → 县（市、区）三级筛，勾父节点包含全部下级 |
+
+署名与地域两个索引由同一次扫描（`kb_style action=authors|regions`，或面板里「扫描」按钮）产出，结果落在 `<indexDir>/style/author-index.json`：
+
+- **署名**只认结构化线索——`作者：X`、`——X`、`X（2021年3月5日）`、`X同志`、`X在…会议上的讲话`、带下划线的人名目录；再加「名字单独一行 + 下一行日期」和「上次高置信扫描见过、且该行整行就是名字」。栏目名（网评文章、乡村振兴）、简历字段（出生、籍贯）、以「以/从/在…」开头的行一律排除。宁可少认，也不张冠李戴：真库 955 篇里认出 8 位作者、827 篇留作未识别。
+- **地域**按「文件名 / 目录优先，开头段落为辅」判定，省级 34 个、市级与县区覆盖福建全省及常见外省；判不准标「未定」，可在文件行上点「改作者」手工校正（存 `author-overrides.json`，键为 `libraryId|path`，优先级最高）。
+
+```yaml
+    style:
+      defaultProvider: deepseek-account
+      defaultModel: deepseek-flash
+      maxDocs: 0          # 0 = 不抽样，全量蒸
+      perDocChars: 6000   # 每篇送进模型多少字
+      batchSize: 6        # 每批几篇
+      skillName: wenfeng-jiyin
+```
+
+一次全库蒸馏是重活（955 篇、约 5.4 万字/批），建议先按作者或按地域蒸几份小的比较，再决定全库口径。
+
 ### 扫描件 OCR（可选）
 
 有些 PDF 整页是图片，没有文本层，`lib/pdf.js` 提取不到字。打开 `ocr.enabled` 后，这类 PDF 会走：
@@ -162,6 +194,16 @@
 | `POST /api/local-kb/index` | `{action: status\|rebuild\|probe\|probe-rerank\|probe-ocr, force}` |
 | `POST /api/local-kb/read` | `{path, offset, limit, library}` |
 | `POST /api/local-kb/packet` | `{topic, outline, library, points, perChannel, maxCards, maxPerCategory}` |
+| `POST /api/local-kb/style/tree` | 语料目录树 + 文件清单 + 已缓存的作者/地域节点 |
+| `POST /api/local-kb/style/index` | `{force, rows}` 扫描署名与地域，`rows:true` 时带逐篇明细 |
+| `POST /api/local-kb/style/authors` | 只读已缓存的作者/地域索引 |
+| `POST /api/local-kb/style/author` | `{libraryId, path, author}` 人工校正某篇的署名（空 author 即清除） |
+| `POST /api/local-kb/style/models` | 可用的 provider / model 清单 |
+| `POST /api/local-kb/style/distill` | `{mode, directories, authors, regions, paths, provider, model, maxDocs, perDocChars, batchSize}` → `{jobId}` |
+| `POST /api/local-kb/style/job` | `{id}` 查询蒸馏进度（进度、批次、当前状态） |
+| `POST /api/local-kb/style/save` | `{markdown, oneLine, structured, corpus, model}` 保存一份基因 |
+| `POST /api/local-kb/style/genomes` / `style/genome` / `style/delete` | 列出 / 读取 / 删除基因 |
+| `POST /api/local-kb/style/apply` | `{id, skillName}` 把基因写成 DSH 本地技能 |
 | `POST /api/local-kb/settings` | `{config, keys}`，先回话再写配置并重载插件 |
 
 ## 依赖与限制
@@ -169,7 +211,9 @@
 - embedding 需要外部服务（Ollama 或 OpenAI 兼容端点）。没有服务时插件照常工作，只是走关键词检索，并在结果里说明原因。
 - 重排是可选的；不配也能用（此时就是向量或关键词的原始排序）。
 - 支持的格式：纯文本 + Word（`.docx`、`.doc`、`.wps`）+ PDF（`.pdf`，取文本层）。**不解析** `.xls/.xlsx` 以及扫描件/图片型 PDF——后者没有文本层，会在重建结果与 `kb_index status` 里带上“需要 OCR”的原因列出，不会被静默忽略。
-- PDF 只做文本层：能解析对象、解压 FlateDecode、按 ToUnicode 还原字形码，支持多页与复合字体；扫描件（整页是图）需要 OCR，本插件没有内置 OCR，也不会假装读到了内容。
+- PDF 只做文本层：能解析对象、解压 FlateDecode、按 ToUnicode 还原字形码，支持多页与复合字体；扫描件（整页是图）要开 `ocr.enabled`，插件会用 `mutool` 渲染 + 视觉模型转写，没开 OCR 时会在重建结果里明确报「没有文本层」，不会假装读到了内容。
+- 文风基因的署名与地域都是启发式：宁愿「未识别」也不硬猜。真库 955 篇里署名只认出 8 位高置信（827 篇未识别），地域未定 272 篇；判错的可以在面板文件行上手工改，改完重建索引即以人工校正为准。
+- 蒸馏是重活：全库一次要把每篇按 `perDocChars` 裁好再分批送模型，跑一次几十秒到几分钟、消耗真实 token；先按作者或按地域蒸小样本再放大更划算。
 - Word 只取正文：`.docx` 的表格单元格单独成行，页眉页脚、脚注、批注、图片不索引；`.doc/.wps` 走 OLE2 片段表，正文完整，编号列表的自动编号不保留。
 - 索引重建时会整体重写 `index.json`（片段）与 `vectors.bin`（向量），未变文件的向量与片段在内存里复用、不重新请求 embedding。实测 952 个 docx / 57MB 首次建索引 11.3 秒，只加几个文件时增量重建 0.17 秒（26 页 PDF 增量入库 1.7 秒）。
 - 中文关键词兜底用的是字符二元组，个别弱相关查询可能命中共享字词；需要精度时用语义检索。

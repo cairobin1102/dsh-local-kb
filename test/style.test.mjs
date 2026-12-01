@@ -11,6 +11,7 @@ import {
   detectAuthor,
   matchDirectory,
   normalizeStructured,
+  plausibleName,
   sampleEvenly,
 } from '../lib/style.js'
 import { createToolDefinitions } from '../lib/tools.js'
@@ -119,13 +120,42 @@ const MERGE_REPLY = `${JSON.stringify({
 await test('作者署名：认「姓名（日期）」「作者：姓名」，跳过黑名单，标注来源', () => {
   const dated = detectAuthor({ relativePath: 'a.md', text: SIGNED })
   assert.equal(dated.name, '郭锡文')
-  assert.equal(dated.basis, '署名')
+  assert.equal(dated.confidence, 'high')
+  assert.ok(['署名', '签名+日期'].includes(dated.basis))
   const byAuthor = detectAuthor({ relativePath: 'b.md', text: `作者：蓝绍敏\n\n正文` })
   assert.equal(byAuthor.name, '蓝绍敏')
   const stop = detectAuthor({ relativePath: 'c.md', text: '主要做法\n发言提纲\n正文内容' })
   assert.equal(stop, undefined)
   const seeded = detectAuthor({ relativePath: 'd.md', text: '正文里提到张永宁三次', seedNames: ['张永宁'] })
-  assert.equal(seeded.name, '张永宁')
+  assert.equal(seeded, undefined) // 正文提及不再单独算作者
+})
+
+await test('作者：目录名不再当人名，汇编与简历字段不误判', () => {
+  // 网评文章/乡村振兴 这类四字目录是栏目，不是作者
+  assert.equal(detectAuthor({ relativePath: '03-文化建设/网评文章/x.md', text: '正文。' }), undefined)
+  // 明确带下划线的人名目录仍可用
+  const folder = detectAuthor({ relativePath: '03-文化建设/学习心得与培训体会/蓝绍敏_/x.md', text: '正文。' })
+  assert.equal(folder?.name, '蓝绍敏')
+  // 简历字段不能被当成人名
+  assert.equal(detectAuthor({ relativePath: 'x/x.md', text: '出生\n籍贯\n正文内容' }), undefined)
+  // 汇编资料没有单一作者
+  assert.equal(
+    detectAuthor({ relativePath: '07-素材金句/素材金句/公文写作（40万字，思路宝典，学员版）.docx', text: '作者：张三\n正文' }),
+    undefined,
+  )
+})
+
+await test('作者：候选名过滤（栏目词、以…开头、简历字段一律排除）', () => {
+  for (const word of ['网评文章', '乡村振兴', '述责述廉', '某市材料', '活动致辞', '以习近平', '以胡锦涛', '有的', '最满', '出生', '福建省']) {
+    assert.equal(plausibleName(word), false, word)
+  }
+  for (const name of ['叶其发', '蓝绍敏', '郑忠辉', '梁伟新']) {
+    assert.equal(plausibleName(name), true, name)
+  }
+  // 「名字单独一行 + 下一行日期」仍要能认出来
+  const signed = detectAuthor({ relativePath: 'x/x.md', text: '郭锡文\n（2021年3月5日）\n正文' })
+  assert.equal(signed?.name, '郭锡文')
+  assert.equal(signed?.confidence, 'high')
 })
 
 await test('均匀抽样：不超上限、保序、不重复', () => {
@@ -403,6 +433,50 @@ await test('api：/style/tree、/style/models、/style/genomes 走通，未知�
 
     const unknown = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/nope' })
     assert.equal(unknown.status, 404)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+await test('api：/style/index 返回作者与地域，/style/author 存人工校正', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-style-'))
+  try {
+    await makeLibrary(root)
+    const libraries = fakeLibraries(root)
+    const options = normalizeConfig({ root, embedding: { provider: 'none' } })
+    const style = createStyleGenome({
+      libraries,
+      getLlm: () => fakeLlm(BATCH_REPLY),
+      options,
+      skillsDir: path.join(root, 'skills'),
+    })
+    const api = createApi({
+      ctx: {},
+      kb: libraries,
+      secrets: { available: false, describe: () => ({}) },
+      options,
+      settings: { available: () => false, save: async () => {} },
+      style,
+    })
+    const index = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/index', body: { force: true, rows: true } })
+    assert.equal(index.status, 200)
+    assert.equal(index.body.total, 3)
+    assert.ok(Array.isArray(index.body.authors))
+    assert.ok(Array.isArray(index.body.regions))
+    assert.ok(Array.isArray(index.body.documents))
+    assert.ok(index.body.documents.every((row) => typeof row.path === 'string' && 'province' in row))
+
+    const row = index.body.documents.find((item) => item.path.includes('a.md'))
+    const saved = await api.invoke({
+      method: 'POST',
+      pathname: '/api/local-kb/style/author',
+      body: { libraryId: row.libraryId, path: row.path, author: '叶其发' },
+    })
+    assert.equal(saved.status, 200)
+    const again = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/index', body: { force: true, rows: true } })
+    const corrected = again.body.documents.find((item) => item.path === row.path)
+    assert.equal(corrected.author, '叶其发')
+    assert.equal(corrected.overridden, true)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

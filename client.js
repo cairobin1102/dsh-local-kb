@@ -211,8 +211,119 @@ window.__ModuleLoader__.load({
       return parts.join('/')
     }
 
-    function highlight(text, query) {
-      const source = String(text ?? '')
+    /** Fold `[{ path }]` into a directory tree for the file-level picker. */
+    function buildFileTree(files) {
+      const root = { name: '', path: '', dirs: new Map(), files: [] }
+      for (const file of files) {
+        const parts = String(file.path).split('/')
+        let node = root
+        for (let index = 0; index < parts.length - 1; index += 1) {
+          const name = parts[index]
+          if (!node.dirs.has(name)) {
+            node.dirs.set(name, {
+              name,
+              path: parts.slice(0, index + 1).join('/'),
+              dirs: new Map(),
+              files: [],
+            })
+          }
+          node = node.dirs.get(name)
+        }
+        node.files.push(file)
+      }
+      return root
+    }
+
+    function collectDirFiles(node, out = []) {
+      for (const file of node.files) out.push(file.path)
+      for (const child of node.dirs.values()) collectDirFiles(child, out)
+      return out
+    }
+
+    /**
+     * Render one directory (checkbox = select/deselect everything below) and its
+     * children. The directory checkbox is tri-state, hence the ref function.
+     */
+    function renderFileRows(node, depth, ctx) {
+      const rows = []
+      const dirs = [...node.dirs.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh'))
+      for (const dir of dirs) {
+        const paths = collectDirFiles(dir)
+        const picked = paths.filter((item) => ctx.fileSet.has(item)).length
+        rows.push(
+          h(
+            'label',
+            { key: `dir:${dir.path}`, className: 'lkb-check', style: { paddingLeft: `${depth * 14}px` } },
+            h('input', {
+              type: 'checkbox',
+              checked: paths.length > 0 && picked === paths.length,
+              ref: (element) => {
+                if (element) element.indeterminate = picked > 0 && picked < paths.length
+              },
+              onChange: (event) => ctx.onDir(dir, event.target.checked),
+            }),
+            h('span', null, `${dir.name}（${paths.length}）`),
+          ),
+        )
+        rows.push(...renderFileRows(dir, depth + 1, ctx))
+      }
+      for (const file of node.files) {
+        const row = ctx.fileIndex.get(`${file.libraryId}|${file.path}`)
+        const region = row ? [row.province, row.city, row.county].filter(Boolean).join('/') : ''
+        rows.push(
+          h(
+            'label',
+            { key: `file:${file.path}`, className: 'lkb-check', style: { paddingLeft: `${(depth + 1) * 14}px` } },
+            h('input', {
+              type: 'checkbox',
+              checked: ctx.fileSet.has(file.path),
+              onChange: (event) => ctx.onFile(file, event.target.checked),
+            }),
+            h('span', null, baseName(file.path)),
+            row?.author
+              ? h('span', { className: 'lkb-kicker' }, ` · ${row.author}${row.overridden ? '（已校正）' : ''}`)
+              : null,
+            row && ctx.onFixAuthor
+              ? h('button', {
+                  type: 'button',
+                  className: 'lkb-link',
+                  onClick: (event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    ctx.onFixAuthor(row)
+                  },
+                }, '改作者')
+              : null,
+            region ? h('span', { className: 'lkb-kicker' }, ` · ${region}`) : null,
+          ),
+        )
+      }
+      return rows
+    }
+
+    /** Province → city → county checkboxes; values are "省/市/县" keys. */
+    function renderRegionRows(nodes, depth, selected, onToggle, prefix = '') {
+      const rows = []
+      for (const node of nodes ?? []) {
+        const key = prefix ? `${prefix}/${node.name}` : node.name
+        rows.push(
+          h(
+            'label',
+            { key: `region:${key}`, className: 'lkb-check', style: { paddingLeft: `${depth * 14}px` } },
+            h('input', {
+              type: 'checkbox',
+              checked: selected.includes(key),
+              onChange: (event) => onToggle(key, event.target.checked),
+            }),
+            h('span', null, `${node.name}（${node.count}）`),
+          ),
+        )
+        rows.push(...renderRegionRows(node.children, depth + 1, selected, onToggle, key))
+      }
+      return rows
+    }
+
+    function highlight(text, query) {      const source = String(text ?? '')
       const terms = String(query ?? '')
         .split(/[\s,，。;；:：!?！？]+/)
         .filter((term) => term.length >= 1)
@@ -322,6 +433,12 @@ window.__ModuleLoader__.load({
       const [styleDirs, setStyleDirs] = useState([])
       const [styleAuthors, setStyleAuthors] = useState([])
       const [styleAuthorIndex, setStyleAuthorIndex] = useState(null)
+      const [styleFiles, setStyleFiles] = useState([])
+      const [styleFileQuery, setStyleFileQuery] = useState('')
+      const [styleRegions, setStyleRegions] = useState([])
+      const [styleRegionTree, setStyleRegionTree] = useState(null)
+      const [styleRows, setStyleRows] = useState(null)
+      const [styleScannedAt, setStyleScannedAt] = useState('')
       const [styleJob, setStyleJob] = useState(null)
       const [styleResult, setStyleResult] = useState(null)
       const [styleEditing, setStyleEditing] = useState('')
@@ -334,6 +451,42 @@ window.__ModuleLoader__.load({
       const draftInitRef = useRef(false)
       const searchSeqRef = useRef(0)
       const readSeqRef = useRef(0)
+
+      const styleFileIndex = useMemo(() => {
+        const map = new Map()
+        for (const row of styleRows ?? []) map.set(`${row.libraryId}|${row.path}`, row)
+        return map
+      }, [styleRows])
+
+      const styleFilesFiltered = useMemo(() => {
+        const files = styleTree?.files ?? []
+        const query = styleFileQuery.trim()
+        return query ? files.filter((file) => file.path.includes(query)) : files
+      }, [styleTree, styleFileQuery])
+
+      const styleFileTree = useMemo(() => buildFileTree(styleFilesFiltered), [styleFilesFiltered])
+      const styleFileSet = useMemo(() => new Set(styleFiles), [styleFiles])
+
+      const toggleStyleFile = (file, checked) => {
+        setStyleFiles((previous) =>
+          checked ? [...new Set([...previous, file.path])] : previous.filter((item) => item !== file.path),
+        )
+      }
+
+      const toggleStyleDir = (dir, checked) => {
+        const paths = collectDirFiles(dir)
+        setStyleFiles((previous) =>
+          checked
+            ? [...new Set([...previous, ...paths])]
+            : previous.filter((item) => !paths.includes(item)),
+        )
+      }
+
+      const toggleStyleRegion = (key, checked) => {
+        setStyleRegions((previous) =>
+          checked ? [...new Set([...previous, key])] : previous.filter((item) => item !== key),
+        )
+      }
 
       // `draft` is deliberately not a dependency: it changes on every keystroke,
       // and re-creating these callbacks would re-run the initial load (two full
@@ -578,13 +731,43 @@ window.__ModuleLoader__.load({
         setBusy('style-authors')
         setStyleError('')
         try {
-          const payload = await request('/style/authors', { force: Boolean(force) }, { timeoutMs: 600000 })
+          const payload = await request('/style/index', { force: Boolean(force), rows: true }, { timeoutMs: 900000 })
           setStyleAuthorIndex(payload.authors ?? [])
-          setStyleNotice(`作者扫描完成：${payload.total} 篇里识别出 ${payload.authors?.length ?? 0} 位署名，未识别 ${payload.unassigned} 篇。`)
+          setStyleRegionTree(payload.regions ?? [])
+          setStyleRows(payload.documents ?? null)
+          setStyleScannedAt(payload.builtAt ?? '')
+          setStyleNotice(
+            `扫描完成：${payload.total} 篇里识别出 ${payload.authors?.length ?? 0} 位署名，未识别 ${payload.unassigned} 篇；地域归类 ${payload.regions?.length ?? 0} 个省级节点。`,
+          )
         } catch (failure) {
           setStyleError(String(failure?.message ?? failure))
         } finally {
           setBusy('')
+        }
+      }, [])
+
+      const setFileAuthor = useCallback(async (row, author) => {
+        setStyleError('')
+        try {
+          await request('/style/author', {
+            libraryId: row.libraryId,
+            path: row.path,
+            author: author ?? '',
+          })
+          setStyleRows((previous) =>
+            (previous ?? []).map((item) =>
+              item.libraryId === row.libraryId && item.path === row.path
+                ? { ...item, author: author ?? '', overridden: Boolean(author), confidence: author ? 'high' : 'none', basis: author ? '人工校正' : '' }
+                : item,
+            ),
+          )
+          setStyleNotice(
+            author
+              ? `已把「${row.path.split('/').pop()}」的作者设为 ${author}（写入 .dsh-kb/style/author-overrides.json，重扫不会丢）。`
+              : `已清除「${row.path.split('/').pop()}」的人工校正。`,
+          )
+        } catch (failure) {
+          setStyleError(String(failure?.message ?? failure))
         }
       }, [])
 
@@ -597,8 +780,16 @@ window.__ModuleLoader__.load({
           setStyleError('「按目录」至少勾选一个目录。')
           return
         }
+        if (styleScope === 'files' && styleFiles.length === 0) {
+          setStyleError('「按文件」至少勾选一个文件。')
+          return
+        }
         if (styleScope === 'authors' && styleAuthors.length === 0) {
           setStyleError('「按作者」至少选一位作者（先点「扫描作者」）。')
+          return
+        }
+        if (styleScope === 'regions' && styleRegions.length === 0) {
+          setStyleError('「按地域」至少勾选一个地域（先点「扫描地域」）。')
           return
         }
         setBusy('style-distill')
@@ -613,6 +804,8 @@ window.__ModuleLoader__.load({
               mode: styleScope,
               directories: styleScope === 'directories' ? styleDirs : [],
               authors: styleScope === 'authors' ? styleAuthors : [],
+              regions: styleScope === 'regions' ? styleRegions : [],
+              paths: styleScope === 'files' ? styleFiles : [],
               provider: styleModel.provider,
               model: styleModel.model,
             },
@@ -642,7 +835,7 @@ window.__ModuleLoader__.load({
           setBusy('')
           styleJobRef.current = ''
         }
-      }, [styleModel, styleScope, styleDirs, styleAuthors])
+      }, [styleModel, styleScope, styleDirs, styleAuthors, styleFiles, styleRegions])
 
       const saveStyleGenome = useCallback(async () => {
         if (styleEditing.trim() === '') {
@@ -1835,7 +2028,7 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'lkb-row' },
-          ...['all', 'directories', 'authors'].map((key) =>
+          ...[['all', '全库蒸馏'], ['files', '按文件勾选'], ['authors', '按作者署名'], ['regions', '按省-市-县地域']].map(([key, label]) =>
             h(
               'button',
               {
@@ -1844,33 +2037,65 @@ window.__ModuleLoader__.load({
                 className: `lkb-chip-btn${styleScope === key ? ' on' : ''}`,
                 onClick: () => setStyleScope(key),
               },
-              key === 'all' ? '全库蒸馏' : key === 'directories' ? '按目录勾选' : '按作者署名',
+              label,
             ),
           ),
         ),
-        styleScope === 'directories'
+        styleScope === 'files'
           ? h(
               'div',
-              { className: 'lkb-tree' },
+              null,
+              h(
+                'div',
+                { className: 'lkb-row' },
+                h('input', {
+                  className: 'lkb-search',
+                  placeholder: '按文件名或路径筛选',
+                  value: styleFileQuery,
+                  onChange: (event) => setStyleFileQuery(event.target.value),
+                }),
+                h('button', {
+                  className: 'lkb-btn',
+                  disabled: Boolean(busy),
+                  onClick: () => scanAuthors(styleAuthorIndex !== null),
+                }, busy === 'style-authors' ? '扫描中…' : styleAuthorIndex === null ? '扫描作者与地域' : '重新扫描'),
+                h('span', { className: 'lkb-kicker' },
+                  `已选 ${styleFiles.length} 个文件${styleScannedAt ? ` · 作者/地域扫描于 ${fmtTime(Date.parse(styleScannedAt))}` : ' · 未扫描（只影响显示，不影响勾选）'}`),
+              ),
               styleTree === null
-                ? h('div', { className: 'lkb-kicker' }, '正在读取目录…')
-                : styleTree.directories.length === 0
-                  ? h('div', { className: 'lkb-kicker' }, '库里没有子目录，直接用全库蒸馏即可。')
-                  : styleTree.directories.map((node) =>
+                ? h('div', { className: 'lkb-kicker' }, '正在读取文件清单…')
+                : (styleTree.files ?? []).length === 0
+                  ? h('div', { className: 'lkb-kicker' }, '库里没有可蒸馏的文档（支持 docx/doc/wps/txt/md）。')
+                  : h(
+                      'div',
+                      { className: 'lkb-tree' },
                       h(
-                        'label',
-                        { key: node.path, className: 'lkb-check', style: { paddingLeft: `${(node.depth - 1) * 14}px` } },
-                        h('input', {
-                          type: 'checkbox',
-                          checked: styleDirs.includes(node.path),
-                          onChange: (event) => {
-                            setStyleDirs((previous) =>
-                              event.target.checked ? [...previous, node.path] : previous.filter((item) => item !== node.path),
-                            )
-                          },
-                        }),
-                        h('span', null, `${node.path.split('/').pop()}（${node.count}）`),
+                        'div',
+                        { className: 'lkb-row' },
+                        h('button', {
+                          className: 'lkb-btn ghost',
+                          onClick: () => setStyleFiles(styleFilesFiltered.map((file) => file.path)),
+                        }, '全选当前结果'),
+                        h('button', {
+                          className: 'lkb-btn ghost',
+                          onClick: () => setStyleFiles([]),
+                        }, '清空'),
+                        h('span', { className: 'lkb-kicker' }, `筛选出 ${styleFilesFiltered.length} 个文件；勾目录 = 全选其下所有文件`),
                       ),
+                      ...renderFileRows(styleFileTree, 0, {
+                        fileSet: styleFileSet,
+                        fileIndex: styleFileIndex,
+                        onFile: toggleStyleFile,
+                        onDir: toggleStyleDir,
+                        onFixAuthor: (row) => {
+                          const input = window.prompt(
+                            `「${baseName(row.path)}」的作者（留空 = 清除人工校正）`,
+                            row.author ?? '',
+                          )
+                          if (input === null) return
+                          void setFileAuthor(row, input.trim())
+                        },
+                      }),
                     ),
             )
           : null,
@@ -1888,16 +2113,18 @@ window.__ModuleLoader__.load({
                 }, busy === 'style-authors' ? '扫描中…' : styleAuthorIndex === null ? '扫描作者' : '重新扫描'),
                 h('span', { className: 'lkb-kicker' },
                   styleAuthorIndex === null
-                    ? '从「姓名（日期）」「——姓名」这类落款里认作者；扫描一次约几秒到几十秒。'
-                    : `已识别 ${styleAuthorIndex.length} 位作者，可复选；只蒸馏这些人的作品。`),
+                    ? '只认「姓名（日期）」「——姓名」「作者：姓名」这类落款；目录名、简历字段、汇编资料不再算作者。'
+                    : `已识别 ${styleAuthorIndex.length} 位作者；低置信度的默认不勾（可在「按文件」里逐篇校正）。`),
               ),
               styleAuthorIndex === null
                 ? null
                 : h('div', { className: 'lkb-tree' },
                     styleAuthorIndex.length === 0
-                      ? h('div', { className: 'lkb-kicker' }, '没有识别出署名：语料里可能没有落款，改用全库或按目录。')
-                      : styleAuthorIndex.map((author) =>
-                          h(
+                      ? h('div', { className: 'lkb-kicker' }, '没有识别出署名：语料里可能没有落款，改用全库或按文件。')
+                      : styleAuthorIndex.map((author) => {
+                          const level = author.confidence ?? 'medium'
+                          const low = level === 'low'
+                          return h(
                             'label',
                             { key: author.name, className: 'lkb-check' },
                             h('input', {
@@ -1910,9 +2137,35 @@ window.__ModuleLoader__.load({
                               },
                             }),
                             h('span', null, `${author.name}（${author.count} 篇）`),
-                          ),
-                        ),
+                            h('span', { className: 'lkb-kicker' },
+                              ` · 置信度${level === 'high' ? '高' : level === 'medium' ? '中' : low ? '低（需核实）' : '—'}`),
+                          )
+                        }),
                   ),
+            )
+          : null,
+        styleScope === 'regions'
+          ? h(
+              'div',
+              null,
+              h(
+                'div',
+                { className: 'lkb-row' },
+                h('button', {
+                  className: 'lkb-btn',
+                  disabled: Boolean(busy),
+                  onClick: () => scanAuthors(styleAuthorIndex !== null),
+                }, busy === 'style-authors' ? '归类中…' : styleRegionTree ? '重新归类' : '扫描地域'),
+                h('span', { className: 'lkb-kicker' },
+                  styleRegionTree
+                    ? `按「文件名/目录为主、开头段落为辅」判到省-设区市-县；已勾选 ${styleRegions.length} 个节点（父节点包含所有下级）。`
+                    : '首次归类要读一遍语料（约 1–2 分钟）；勾父节点等于勾它下面全部地域。'),
+              ),
+              styleRegionTree?.length
+                ? h('div', { className: 'lkb-tree' },
+                    ...renderRegionRows(styleRegionTree, 0, styleRegions, toggleStyleRegion),
+                  )
+                : null,
             )
           : null,
         h(
