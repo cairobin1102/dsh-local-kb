@@ -150,10 +150,11 @@
 
 - **改标签**：标签墙下每份基因都有「改…」，改完写进 `index.json` 与同名 sidecar 文件，同时成为技能标题。
 - **封装成技能包**：选中一份或多份后点「封装成技能包」，先问存到哪个目录（有原生选择框时点「选择目录…」直接选，没有就填绝对路径，留空落到 `<DSH_HOME>/skills/packages`），产出 `<name>-<时间戳>.zip`，内含 `SKILL.md`、`reference/文风基因.md` 与 `manifest.json`；解压后整个目录放进 `<DSH_HOME>/skills/` 即可使用，也方便归档或拷给别人。
+- **正文被截断能重建**：基因的正文如果停在小标题或句子中间（模型把额度烧在思考上、`finish=max-tokens` 却仍返回半截文字），列表里会标成「正文被截断」并多出一个「重建」按钮——用存下来的结构化字段重新拼一份完整正文，不用重新蒸馏。
 
 蒸馏过程自带四道容错，换模型不用改代码：
 
-- **预算阶梯**：推理类模型（如 `deepseek-v4-pro`）常常把额度烧在思考上、正文 0 字返回 `max-tokens`，遇到这种情况会自动把单批上限从 6144 抬到 16384 再试；汇总阶段同理（8192 → 24576 → 精简提示 8192）。
+- **预算阶梯**：推理类模型（如 `deepseek-v4-pro`）常常把额度烧在思考上、正文 0 字返回 `max-tokens`，遇到这种情况会自动把单批上限从 6144 抬到 16384、再到 32768；汇总阶段同理（12288 → 24576 → 32768 → 精简提示 8192）。**半截正文也算截断**：`finish=max-tokens` 但正文非空时同样会升级预算重试，不会再让「停在半句上」的稿子被当成完成品保存。
 - **JSON 抢救**：回复被截断成半截 JSON 时，`salvageJson` 会按字符串边界与括号栈从最后一个完整候选往回找，再不行就丢掉半截值补齐括号，尽量不让一批语料白跑。
 - **本地合成兜底**：汇总调用彻底失败时，用各批笔记逐字段取最长值就地合成一份基因（范句、反例去重），并把原因写进结果里的黄色提示，而不是整次作废。
 - **诊断式报错**：真的拿不到正文时，错误里会写明 `finish=…，思考 N 字，正文 0 字，maxTokens=…`，据此判断是换模型还是调 `perDocChars`。
@@ -221,6 +222,7 @@
 | `POST /api/local-kb/style/apply` | `{id, ids, skillName}` 把一份或多份基因写成 DSH 本地技能（多份按顺序合并） |
 | `POST /api/local-kb/style/rename` | `{id, title}` 改基因标签（写进 index 与 sidecar，同时成为技能标题） |
 | `POST /api/local-kb/style/package` | `{id, ids, skillName, outDir}` 封装成 zip 技能包（`outDir` 为空则存 `<DSH_HOME>/skills/packages`） |
+| `POST /api/local-kb/style/repair` | `{id}` 用已存的结构化字段重建被截断的正文（面板上「正文被截断 · 重建」走这条） |
 | `POST /api/local-kb/style/pick-dir` | 弹宿主原生目录选择框；宿主只有浏览式选择器时返回 `kind:'unsupported'` 并让用户填路径 |
 | `POST /api/local-kb/settings` | `{config, keys}`，先回话再写配置并重载插件 |
 

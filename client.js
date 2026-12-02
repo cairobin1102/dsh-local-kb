@@ -1533,6 +1533,22 @@ window.__ModuleLoader__.load({
         }
       }, [])
 
+      const repairStyleGenome = useCallback(async (genome) => {
+        setBusy(`style-repair:${genome.id}`)
+        setStyleError('')
+        try {
+          const payload = await request('/style/repair', { id: genome.id })
+          setStyleGenomes((previous) => (previous ?? []).map((item) => (
+            item.id === genome.id ? { ...item, chars: payload.chars, truncated: false } : item
+          )))
+          setStyleNotice(`已按结构化字段重建「${payload.title ?? genome.title}」的正文，共 ${payload.chars} 字。重新点「运用基因」才会更新技能文件。`)
+        } catch (failure) {
+          setStyleError(String(failure?.message ?? failure))
+        } finally {
+          setBusy('')
+        }
+      }, [])
+
       const toggleStyleSelected = useCallback((genomeId) => {
         setStyleSelected((previous) => (
           previous.includes(genomeId)
@@ -3271,6 +3287,21 @@ window.__ModuleLoader__.load({
                   busy === 'style-rename' ? '保存中…' : '保存标签'),
                 h('button', { className: 'lkb-btn ghost', disabled: Boolean(busy), onClick: cancelRenameGenome }, '取消'),
               ),
+            )
+          : null,
+        (styleGenomes ?? []).some((genome) => genome.truncated)
+          ? h('div', { className: 'lkb-row' },
+              h('span', { className: 'lkb-kicker' }, '正文被截断：'),
+              (styleGenomes ?? []).filter((genome) => genome.truncated).map((genome) =>
+                h('button', {
+                  key: genome.id,
+                  type: 'button',
+                  className: 'lkb-btn ghost',
+                  disabled: Boolean(busy),
+                  onClick: () => repairStyleGenome(genome),
+                }, busy === `style-repair:${genome.id}` ? '重建中…' : `重建「${(genome.title || genome.id).slice(0, 14)}」`),
+              ),
+              h('span', { className: 'lkb-kicker' }, '（上次输出被截断，用已存的结构化字段补齐）'),
             )
           : null,
         h('div', { className: 'lkb-row' },

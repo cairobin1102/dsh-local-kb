@@ -12,6 +12,8 @@ import {
   buildTree,
   detectAuthor,
   matchDirectory,
+  markdownFromStructured,
+  markdownLooksComplete,
   mergeNotesLocally,
   normalizeStructured,
   plausibleName,
@@ -1075,6 +1077,41 @@ test('style：salvageJson 能救回被 maxTokens 截断的 JSON，救不回就�
   assert.equal(salvageJson(''), undefined)
 })
 
+test('style：停在标题上的 Markdown 判为被截断，并改用结构化字段重建完整正文', () => {
+  const structured = normalizeStructured({
+    oneLine: '短句压阵，序号硬切',
+    sentence: '平均句长 30 字',
+    paragraph: '一段 3–5 句',
+    structure: '三段式',
+    titles: '四字短语',
+    rhetoric: '排比为主',
+    numbers: '数据带年份',
+    lexicon: '抓手、闭环',
+    taboo: '不用网络语',
+    samples: ['要坚持问题导向。'],
+  })
+  // The real failure: the merge call ran out of budget right after a heading.
+  const truncated = '## 文风画像\n\n短句压阵\n\n## 语体、身份与场合\n\n无主句多\n\n## 标题与小'
+  assert.equal(markdownLooksComplete(truncated, structured), false)
+  const rebuilt = markdownFromStructured(structured)
+  assert.equal(markdownLooksComplete(rebuilt, structured), true)
+  assert.ok(!rebuilt.includes('## 标题与小\n'), '重建的正文不应停在半截标题上')
+  assert.match(rebuilt, /## 原文范句库/)
+
+  // 句子里带逗号、顿号是常态，不能因此判成截断（旧正则只锚定了「的$」）。
+  const normal = [
+    '## 文风画像', '短句压阵，序号硬切；排比推进、数据后置。',
+    '## 句子与节奏', '平均 30 字，短句收束。',
+    '## 段落推进', '一段 3—5 句，先说判断。',
+    '## 篇章骨架', '三段式，层层递进。',
+    '## 标题与小标题', '四字短语，对仗收。',
+    '## 原文范句库', '- 干部沉下去，工作实起来。',
+  ].join('\n\n')
+  assert.equal(markdownLooksComplete(normal, structured), true)
+  assert.equal(markdownLooksComplete('## 文风画像\n\n短句压阵，', structured), false, '停在逗号上算截断')
+  assert.equal(markdownLooksComplete('## 文风画像\n\n就用', structured), false, '停在孤立短句上算截断')
+})
+
 test('style：提炼提示词必须真的带上原文（以前只给了文件名，模型只能回「正文为零」）', () => {
   const samples = [
     { path: '01/讲话甲.docx', excerpt: '同志们：今天这个会，主题就一个——抓落实。' },
@@ -1108,6 +1145,62 @@ test('style：汇总提示词带上各批次笔记，本地兜底合并能挑出
   assert.deepEqual(merged.samples, ['第一句', '第二句'], '范句去重后并入')
   assert.deepEqual(merged.antiPatterns, ['坏写法'])
   assert.deepEqual(mergeNotesLocally([]), {})
+})
+
+await test('api：被截断的基因会被标出来，并能按结构化字段重建完整正文', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-style-'))
+  try {
+    await makeLibrary(root)
+    const options = normalizeConfig({ root, embedding: { provider: 'none' } })
+    const style = createStyleGenome({
+      libraries: fakeLibraries(root),
+      getLlm: () => fakeLlm(BATCH_REPLY),
+      options,
+      skillsDir: path.join(root, 'skills'),
+    })
+    const structured = normalizeStructured({
+      oneLine: '短句压阵',
+      sentence: '平均句长 30 字',
+      paragraph: '一段 3–5 句',
+      structure: '三段式',
+      titles: '四字短语',
+      rhetoric: '排比为主',
+      numbers: '数据带年份',
+      lexicon: '抓手、闭环',
+      taboo: '不用网络语',
+      samples: ['要坚持问题导向。'],
+    })
+    // The shape the bug produced: a body that stops right after a heading, with
+    // every structured field still saved in the sidecar JSON.
+    const saved = await style.saveGenome({
+      markdown: '## 文风画像\n\n短句压阵\n\n## 标题与小',
+      structured,
+      oneLine: '短句压阵',
+      title: '测试基因',
+    })
+    const api = createApi({
+      ctx: {},
+      kb: fakeLibraries(root),
+      secrets: { available: false, describe: () => ({}) },
+      options,
+      settings: { available: () => false, save: async () => {} },
+      style,
+    })
+    const listed = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/genomes', body: {} })
+    assert.equal(listed.body.genomes[0].truncated, true, '停在标题上的正文应标为截断')
+
+    const repaired = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/repair', body: { id: saved.id } })
+    assert.equal(repaired.status, 200, repaired.body?.error)
+    assert.ok(repaired.body.chars > 100, `重建后应有完整正文，实际 ${repaired.body.chars} 字`)
+    const markdown = await readFile(saved.file, 'utf8')
+    assert.match(markdown, /## 原文范句库/)
+    assert.ok(!/## 标题与小\s*$/.test(markdown), '重建后不应停在半截标题上')
+
+    const after = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/genomes', body: {} })
+    assert.equal(after.body.genomes[0].truncated, false, '重建后不再标记为截断')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 await Promise.all(running)
