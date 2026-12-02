@@ -330,6 +330,70 @@ await test('蒸馏：多批并发跑，且合并时按批次顺序', async () =>
   }
 })
 
+const TRUNCATED_MERGE_REPLY = `${JSON.stringify({
+  sentence: '平均句长 28–35 字，短句收束。',
+  paragraph: '一段 3–5 句，先总后分。',
+  structure: '开头引题、三层并列、结尾收束。',
+  titles: '四字短语，排比成组。',
+  rhetoric: '排比 + 引用。',
+  numbers: '口径带年份。',
+  lexicon: '抓手、闭环。',
+  taboo: '不用网络热词。',
+  samples: ['要坚持问题导向，把工作抓实抓细。'],
+  oneLine: '机关指令型、排比推进',
+})}
+---
+## 文风画像
+
+机关指令型、排比推进。
+
+## 句子与节奏
+
+- 常用节奏模板：短提领（8—18字）+ 长展开（25—40字）+ 短落点（8—18字）；或“长—短—短”，用`
+
+await test('蒸馏：模型把 Markdown 写断了，就用结构化字段补全（不存半句话）', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-style-'))
+  try {
+    await makeLibrary(root)
+    const libraries = fakeLibraries(root)
+    const llm = {
+      async listProviders() {
+        return [{ provider: 'mock-provider', name: 'Mock' }]
+      },
+      async listModels() {
+        return [{ id: 'mock-model' }]
+      },
+      async *stream(options) {
+        const prompt = JSON.stringify(options?.messages ?? '')
+        yield { type: 'text-delta', text: prompt.includes('分批提炼得到的写作特征') ? TRUNCATED_MERGE_REPLY : BATCH_REPLY }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    }
+    const style = createStyleGenome({
+      libraries,
+      getLlm: () => llm,
+      options: normalizeConfig({ root, embedding: { provider: 'none' }, style: { batchSize: 2 } }),
+      skillsDir: path.join(root, 'skills'),
+    })
+    const started = style.startDistill({ mode: 'all', provider: 'mock-provider', model: 'mock-model' })
+    let view
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      view = style.viewJob(started.id)
+      if (view.status !== 'running') break
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    assert.equal(view.status, 'done', view.error)
+    const markdown = view.result.markdown
+    // 断掉的 Markdown 只有 2 个二级标题，补全后应该是完整的十节
+    assert.ok((markdown.match(/^##\s/gm) ?? []).length >= 6, markdown)
+    assert.ok(!markdown.trimEnd().endsWith('用'), markdown.slice(-40))
+    assert.match(markdown, /## 明确禁止/)
+    assert.match(markdown, /## 可模仿的范句/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 await test('多份基因合并写成一份技能（含取舍规则与顺序）', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-style-'))
   try {
