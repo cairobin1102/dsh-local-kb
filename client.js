@@ -54,6 +54,27 @@ window.__ModuleLoader__.load({
       empty: '无索引',
     }
 
+    // The 17 fields the distill prompt asks for, in the order they matter.
+    const STRUCTURED_LABELS = {
+      oneLine: '一句话画像',
+      persona: '语体·身份·场合',
+      sentence: '句子与节奏',
+      paragraph: '段落推进',
+      structure: '篇章骨架',
+      openers: '开头与起笔',
+      closers: '结尾与收束',
+      titles: '标题与小标题',
+      transitions: '过渡与衔接',
+      rhetoric: '修辞与语势',
+      verbs: '动词与搭配',
+      numbers: '数据与事实',
+      punctuation: '标点与版式',
+      lexicon: '词汇表',
+      taboo: '明确禁止',
+      antiPatterns: 'AI 味反例与改写',
+      samples: '原文范句库',
+    }
+
     function draftFromConfig(config) {
       return {
         name: config.name ?? '',
@@ -134,6 +155,7 @@ window.__ModuleLoader__.load({
 .lkb-notice.info{background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary)}
 .lkb-notice.err{background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary)}
 .lkb-notice.ok{background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-state-success-primary);color:var(--dsw-alias-state-success-primary)}
+.lkb-notice.warn{background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-state-warn-primary);color:var(--dsw-alias-state-warn-primary)}
 .lkb-section{margin-bottom:20px}
 .lkb-section-title{font-size:12px;font-weight:600;letter-spacing:.02em;text-transform:uppercase;color:var(--dsw-alias-label-secondary);margin-bottom:8px}
 .lkb-field{display:flex;flex-direction:column;gap:4px;margin-bottom:10px;flex:1;min-width:180px}
@@ -184,6 +206,14 @@ window.__ModuleLoader__.load({
 .lkb-gene-name{max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lkb-gene-meta{font-size:11px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
 .lkb-gene-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:4px 0 10px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1)}
+.lkb-packbar{margin:6px 0 12px;padding:10px 12px;border:1px dashed var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-1);display:flex;flex-direction:column;gap:8px}
+.lkb-textarea.tall{max-height:none;resize:vertical;min-height:260px}
+.lkb-details{margin:8px 0 4px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);padding:8px 12px}
+.lkb-details>summary{cursor:pointer;font-size:12.5px;color:var(--dsw-alias-label-secondary)}
+.lkb-details-body{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.lkb-fieldline{display:grid;grid-template-columns:120px 1fr;gap:10px;font-size:12.5px;line-height:1.55}
+.lkb-fieldkey{color:var(--dsw-alias-label-secondary)}
+.lkb-fieldline>span:last-child{white-space:pre-wrap;word-break:break-word}
 .lkb-gene-count{font-size:12px;font-weight:600;color:var(--dsw-alias-brand-primary);font-variant-numeric:tabular-nums}
 .lkb-gene-order{flex:1 1 220px;min-width:0;font-size:11.5px;color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lkb-cat-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:10px;margin:6px 0 14px}
@@ -708,6 +738,13 @@ window.__ModuleLoader__.load({
       const [styleEditing, setStyleEditing] = useState('')
       const [styleGenomes, setStyleGenomes] = useState(null)
       const [styleSelected, setStyleSelected] = useState([])
+      // Rename an existing genome's label (the label ends up in SKILL.md, so it
+      // is more than decoration).
+      const [styleRenameId, setStyleRenameId] = useState('')
+      const [styleRenameValue, setStyleRenameValue] = useState('')
+      // Packaging asks where to put the zip before it writes anything.
+      const [stylePacking, setStylePacking] = useState(false)
+      const [stylePackDir, setStylePackDir] = useState('')
       // Batch correction: while on, every file row in the active tree grows a
       // checkbox and one value is written to all selected rows in a single API call.
       const [styleBatchKind, setStyleBatchKind] = useState('')
@@ -1503,6 +1540,89 @@ window.__ModuleLoader__.load({
             : [...previous, genomeId]
         ))
       }, [])
+
+      const startRenameGenome = useCallback((genome) => {
+        setStyleRenameId(genome.id)
+        setStyleRenameValue(genome.title || '')
+        setStyleError('')
+      }, [])
+
+      const cancelRenameGenome = useCallback(() => {
+        setStyleRenameId('')
+        setStyleRenameValue('')
+      }, [])
+
+      const commitRenameGenome = useCallback(async () => {
+        const next = styleRenameValue.trim()
+        if (next === '') {
+          setStyleError('新标签不能为空。')
+          return
+        }
+        setBusy('style-rename')
+        setStyleError('')
+        try {
+          const payload = await request('/style/rename', { id: styleRenameId, title: next })
+          setStyleGenomes((previous) => (previous ?? []).map((item) => (
+            item.id === payload.id ? { ...item, title: payload.title } : item
+          )))
+          setStyleNotice(`标签已改成「${payload.title}」。`)
+          setStyleRenameId('')
+          setStyleRenameValue('')
+        } catch (failure) {
+          setStyleError(String(failure?.message ?? failure))
+        } finally {
+          setBusy('')
+        }
+      }, [styleRenameId, styleRenameValue])
+
+      const openPacking = useCallback(() => {
+        if (styleSelected.length === 0) return
+        setStylePacking(true)
+        setStyleError('')
+        setStyleNotice('')
+      }, [styleSelected])
+
+      const pickPackDir = useCallback(async () => {
+        setBusy('style-pick')
+        setStyleError('')
+        try {
+          const payload = await request('/style/pick-dir', {})
+          if (payload?.ok && payload.path) {
+            setStylePackDir(payload.path)
+            setStyleNotice(`已选好存放目录：${payload.path}`)
+          } else {
+            // Browse-only or missing picker: typing the path is the fallback.
+            setStyleError(payload?.error ?? '没有拿到目录，直接填绝对路径就行。')
+          }
+        } catch (failure) {
+          setStyleError(String(failure?.message ?? failure))
+        } finally {
+          setBusy('')
+        }
+      }, [])
+
+      const packageStyleGenomes = useCallback(async () => {
+        if (styleSelected.length === 0) return
+        setBusy('style-package')
+        setStyleError('')
+        try {
+          const payload = await request('/style/package', {
+            ids: styleSelected,
+            skillName: draft?.style?.skillName,
+            outDir: stylePackDir.trim(),
+          }, { timeoutMs: 120000 })
+          setStyleNotice([
+            payload.note ?? '已封装成技能包。',
+            `文件：${payload.file}`,
+            `包含：${(payload.entries ?? []).join('、')}`,
+          ].join('\n'))
+          setStylePacking(false)
+        } catch (failure) {
+          setStyleError(String(failure?.message ?? failure))
+        } finally {
+          setBusy('')
+        }
+      }, [styleSelected, stylePackDir, draft])
 
       const openDoc = useCallback(async (relativePath, startLine = 1, libraryId) => {
         const seq = (readSeqRef.current += 1)
@@ -2994,14 +3114,16 @@ window.__ModuleLoader__.load({
         })(),
         styleNotice ? h(Notice, { kind: 'info' }, styleNotice) : null,
         styleError ? h(Notice, { kind: 'err' }, styleError) : null,
+        styleResult?.warning ? h(Notice, { kind: 'warn' }, styleResult.warning) : null,
         styleEditing
           ? h(
               'div',
               null,
-              h('div', { className: 'lkb-kicker' }, '预览（可以直接改，改完再保存）'),
+              h('div', { className: 'lkb-kicker' },
+                `预览（全文都在这里，可以直接改；共 ${styleEditing.length} 字 / ${styleEditing.split('\n').length} 行）`),
               h('textarea', {
-                className: 'lkb-textarea',
-                rows: 18,
+                className: 'lkb-textarea tall',
+                rows: Math.min(64, Math.max(14, styleEditing.split('\n').length + 2)),
                 value: styleEditing,
                 onChange: (event) => setStyleEditing(event.target.value),
               }),
@@ -3011,8 +3133,33 @@ window.__ModuleLoader__.load({
                 h('button', { className: 'lkb-btn primary', disabled: Boolean(busy), onClick: saveStyleGenome },
                   busy === 'style-save' ? '保存中…' : '保存基因'),
                 h('button', { className: 'lkb-btn ghost', disabled: Boolean(busy), onClick: () => { setStyleEditing(''); setStyleResult(null) } }, '丢弃预览'),
+                h('button', {
+                  className: 'lkb-btn ghost',
+                  onClick: () => {
+                    const copy = async () => {
+                      try {
+                        await navigator.clipboard.writeText(styleEditing)
+                        setStyleNotice('已复制全文到剪贴板。')
+                      } catch {
+                        setStyleError('复制失败：浏览器没有给剪贴板权限，可以全选文本框手动复制。')
+                      }
+                    }
+                    void copy()
+                  },
+                }, '复制全文'),
                 h('span', { className: 'lkb-kicker' }, '保存到 `<知识库>/.dsh-kb/style/`，可以随时回来改。'),
               ),
+              styleResult?.structured && Object.keys(styleResult.structured).length > 0
+                ? h('details', { className: 'lkb-details' },
+                    h('summary', null, `结构化字段（${Object.keys(styleResult.structured).length} 项，模型原始提炼结果）`),
+                    h('div', { className: 'lkb-details-body' },
+                      ...Object.entries(styleResult.structured).map(([key, value]) => h('div', { key, className: 'lkb-fieldline' },
+                        h('span', { className: 'lkb-fieldkey' }, STRUCTURED_LABELS[key] ?? key),
+                        h('span', null, typeof value === 'string' ? value : JSON.stringify(value, null, 1)),
+                      )),
+                    ),
+                  )
+                : null,
             )
           : null,
         h('div', { className: 'lkb-group-title' },
@@ -3063,11 +3210,69 @@ window.__ModuleLoader__.load({
                         h('button', {
                           className: 'lkb-btn ghost',
                           disabled: Boolean(busy),
+                          onClick: openPacking,
+                        }, '封装成技能包'),
+                        h('button', {
+                          className: 'lkb-btn ghost',
+                          disabled: Boolean(busy),
                           onClick: () => setStyleSelected([]),
                         }, '清空选择'),
                       ),
+                  stylePacking
+                    ? h('div', { className: 'lkb-packbar' },
+                        h('div', { className: 'lkb-kicker' }, '封装前先定存放位置：zip 里是 SKILL.md、reference/文风基因.md 与 manifest.json。'),
+                        h('div', { className: 'lkb-row' },
+                          h('input', {
+                            className: 'lkb-input wide',
+                            placeholder: '存放目录的绝对路径（留空 = <DSH_HOME>/skills/packages）',
+                            value: stylePackDir,
+                            onChange: (event) => setStylePackDir(event.target.value),
+                            onKeyDown: (event) => { if (event.key === 'Enter') void packageStyleGenomes() },
+                          }),
+                          h('button', { className: 'lkb-btn ghost', disabled: Boolean(busy), onClick: pickPackDir }, '选择目录…'),
+                        ),
+                        h('div', { className: 'lkb-row' },
+                          h('button', { className: 'lkb-btn primary', disabled: Boolean(busy), onClick: packageStyleGenomes },
+                            busy === 'style-package' ? '封装中…' : '开始封装'),
+                          h('button', { className: 'lkb-btn ghost', disabled: Boolean(busy), onClick: () => setStylePacking(false) }, '取消'),
+                          h('span', { className: 'lkb-kicker' }, `将封装已选的 ${styleSelected.length} 份基因。`),
+                        ),
+                      )
+                    : null,
                 )
           ),
+        h('div', { className: 'lkb-row' },
+          h('span', { className: 'lkb-kicker' }, '改名：'),
+          (styleGenomes ?? []).map((genome) =>
+            h('button', {
+              key: genome.id,
+              type: 'button',
+              className: 'lkb-btn ghost',
+              disabled: Boolean(busy),
+              onClick: () => startRenameGenome(genome),
+            }, `改「${(genome.title || genome.id).slice(0, 14)}」`),
+          ),
+        ),
+        styleRenameId
+          ? h('div', { className: 'lkb-packbar' },
+              h('div', { className: 'lkb-kicker' }, `给「${(styleGenomes ?? []).find((item) => item.id === styleRenameId)?.title ?? styleRenameId}」换一个标签（最多 60 字，会写进 SKILL.md 的标题）。`),
+              h('div', { className: 'lkb-row' },
+                h('input', {
+                  className: 'lkb-input wide',
+                  value: styleRenameValue,
+                  autoFocus: true,
+                  onChange: (event) => setStyleRenameValue(event.target.value),
+                  onKeyDown: (event) => {
+                    if (event.key === 'Enter') void commitRenameGenome()
+                    if (event.key === 'Escape') cancelRenameGenome()
+                  },
+                }),
+                h('button', { className: 'lkb-btn primary', disabled: Boolean(busy), onClick: commitRenameGenome },
+                  busy === 'style-rename' ? '保存中…' : '保存标签'),
+                h('button', { className: 'lkb-btn ghost', disabled: Boolean(busy), onClick: cancelRenameGenome }, '取消'),
+              ),
+            )
+          : null,
         h('div', { className: 'lkb-row' },
           h('span', { className: 'lkb-kicker' }, '删除：'),
           (styleGenomes ?? []).map((genome) =>

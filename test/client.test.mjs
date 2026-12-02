@@ -149,6 +149,39 @@ test('client：地域树把「只判到省级」的行也建成节点（湖南�
   assert.equal(build([], seed), seed, '没有行时回退宿主给的树')
 })
 
+test('client：hook 依赖里引用的变量都在它之前声明（同一个黑屏坑的静态防线）', async () => {
+  const source = await readFile(clientPath, 'utf8')
+  const declared = new Map()
+  for (const match of source.matchAll(/const\s+([A-Za-z_$][\w$]*)\s*=/g)) {
+    if (!declared.has(match[1])) declared.set(match[1], match.index)
+  }
+  for (const match of source.matchAll(/const\s+\[([^\]]+)\]\s*=/g)) {
+    for (const name of match[1].split(',').map((item) => item.trim())) {
+      if (name && !declared.has(name)) declared.set(name, match.index)
+    }
+  }
+  const problems = []
+  for (const match of source.matchAll(/use(?:Memo|Callback)\(/g)) {
+    const start = match.index
+    // The dependency array is the `}), [ ... ])` (or `}, [ ... ])`) closing this hook.
+    const tail = /\n\s{4,}\}[\s,)]*?\),\s*\[([^\]]*)\]\)|\n\s{4,}\},\s*\[([^\]]*)\]\)/g
+    tail.lastIndex = start
+    const found = tail.exec(source)
+    if (!found) continue
+    const depsText = found[1] ?? found[2] ?? ''
+    const depsAt = found.index + found[0].lastIndexOf(depsText) - 1
+    for (const raw of depsText.split(',')) {
+      const dep = raw.trim()
+      if (!/^[A-Za-z_$][\w$]*$/.test(dep)) continue
+      const at = declared.get(dep)
+      if (at !== undefined && at > depsAt) {
+        problems.push(`${dep} 在第 ${source.slice(0, at).split('\n').length} 行声明，却在第 ${source.slice(0, depsAt).split('\n').length} 行的依赖数组里被引用`)
+      }
+    }
+  }
+  assert.deepEqual(problems, [], `存在「引用晚于声明」的 hook 依赖：\n${problems.join('\n')}`)
+})
+
 let failed = 0
 for (const [name, fn] of tests) {
   try {

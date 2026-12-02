@@ -7,27 +7,64 @@ import { createApi } from '../lib/api.js'
 import { normalizeConfig } from '../lib/config.js'
 import {
   createStyleGenome,
+  buildBatchPrompt,
+  buildMergePrompt,
   buildTree,
   detectAuthor,
   matchDirectory,
+  mergeNotesLocally,
   normalizeStructured,
   plausibleName,
+  salvageJson,
   sampleEvenly,
 } from '../lib/style.js'
 import { createToolDefinitions } from '../lib/tools.js'
+import { crc32 } from '../lib/zip.js'
+import { inflateRawSync } from 'node:zlib'
+
+/** Walk a zip's local headers so the test proves the archive really unpacks. */
+function unzipLocalEntries(buffer) {
+  const entries = new Map()
+  let offset = 0
+  while (offset + 4 <= buffer.length && buffer.readUInt32LE(offset) === 0x04034b50) {
+    const method = buffer.readUInt16LE(offset + 8)
+    const crc = buffer.readUInt32LE(offset + 14)
+    const compressed = buffer.readUInt32LE(offset + 18)
+    const size = buffer.readUInt32LE(offset + 22)
+    const nameLength = buffer.readUInt16LE(offset + 26)
+    const extraLength = buffer.readUInt16LE(offset + 28)
+    const nameStart = offset + 30
+    const name = buffer.toString('utf8', nameStart, nameStart + nameLength)
+    const dataStart = nameStart + nameLength + extraLength
+    const data = buffer.subarray(dataStart, dataStart + compressed)
+    const raw = method === 8 ? inflateRawSync(data) : Buffer.from(data)
+    assert.equal(raw.length, size, `${name} 的解压长度`)
+    assert.equal(crc32(raw), crc, `${name} 的 CRC`)
+    entries.set(name, raw.toString('utf8'))
+    offset = dataStart + compressed
+  }
+  return entries
+}
 
 let passed = 0
 const failures = []
+// Call sites do not await test(); collect the promises so the summary line can
+// never print before the last case has finished.
+const running = []
 
-async function test(name, fn) {
-  try {
-    await fn()
-    passed += 1
-    console.log(`ok   ${name}`)
-  } catch (error) {
-    failures.push({ name, error })
-    console.log(`FAIL ${name}\n     ${error?.message ?? error}`)
-  }
+function test(name, fn) {
+  const task = (async () => {
+    try {
+      await fn()
+      passed += 1
+      console.log(`ok   ${name}`)
+    } catch (error) {
+      failures.push({ name, error })
+      console.log(`FAIL ${name}\n     ${error?.message ?? error}`)
+    }
+  })()
+  running.push(task)
+  return task
 }
 
 const SIGNED = `在全市乡村振兴现场推进会上的讲话\n\n郭锡文\n（2021年3月5日）\n\n同志们：今天我们在霞浦开这个会。`
@@ -388,7 +425,7 @@ await test('蒸馏：模型把 Markdown 写断了，就用结构化字段补全�
     assert.ok((markdown.match(/^##\s/gm) ?? []).length >= 6, markdown)
     assert.ok(!markdown.trimEnd().endsWith('用'), markdown.slice(-40))
     assert.match(markdown, /## 明确禁止/)
-    assert.match(markdown, /## 可模仿的范句/)
+    assert.match(markdown, /## 原文范句库/)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -556,7 +593,70 @@ await test('中文键名也能落成基因（模型不按英文键返回时不�
     assert.match(view.result.markdown, /## 文风画像/)
     assert.match(view.result.markdown, /机关指令型/)
     assert.match(view.result.markdown, /## 句子与节奏/)
-    assert.match(view.result.markdown, /## 可模仿的范句/)
+    assert.match(view.result.markdown, /## 原文范句库/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+await test('蒸馏：推理模型烧穿额度时按预算阶梯重试，不会整次作废', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-style-'))
+  try {
+    await makeLibrary(root)
+    const budgets = []
+    const llm = {
+      async listProviders() {
+        return [{ provider: 'mock-provider', name: 'Mock' }]
+      },
+      async listModels() {
+        return [{ id: 'mock-model' }]
+      },
+      stream(options) {
+        const budget = options.maxTokens
+        budgets.push(budget)
+        // A reasoning model spends the whole budget thinking and returns no text;
+        // only a bigger allowance produces an answer. 16384 = escalated batch,
+        // 24576 = escalated merge.
+        if (budget !== 16384 && budget !== 24576) {
+          return (async function* () {
+            yield {
+              type: 'finish',
+              reason: {
+                kind: 'error',
+                failure: new Error(
+                  `模型没有返回正文（finish=max-tokens，思考 9779 字，正文 0 字，maxTokens=${budget}）`,
+                ),
+              },
+            }
+          })()
+        }
+        const reply = budget === 24576 ? MERGE_REPLY : BATCH_REPLY
+        return (async function* () {
+          yield { type: 'text-delta', text: reply }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+        })()
+      },
+    }
+    const style = createStyleGenome({
+      libraries: fakeLibraries(root),
+      getLlm: () => llm,
+      options: normalizeConfig({ root, embedding: { provider: 'none' }, style: { batchSize: 2 } }),
+      skillsDir: path.join(root, 'skills'),
+    })
+    const started = style.startDistill({ mode: 'all', provider: 'mock-provider', model: 'mock-model' })
+    let view
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      view = style.viewJob(started.id)
+      if (view.status !== 'running') break
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    assert.equal(view.status, 'done', view.error)
+    assert.match(view.result.markdown, /## 文风画像/)
+    // Both stages escalated instead of failing: 6144 then 16384 for the batch,
+    // 8192 then 24576 for the merge.
+    assert.ok(budgets.includes(6144), `budgets=${budgets.join(',')}`)
+    assert.ok(budgets.includes(16384), `budgets=${budgets.join(',')}`)
+    assert.ok(budgets.includes(24576), `budgets=${budgets.join(',')}`)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -846,5 +946,170 @@ await test('api：/style/batch 一次批量改作者与地域，层级校验与�
   }
 })
 
+await test('基因可以重命名，并支持封装成 zip 技能包（可解出原内容）', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-style-'))
+  try {
+    await makeLibrary(root)
+    const libraries = fakeLibraries(root)
+    const options = normalizeConfig({ root, embedding: { provider: 'none' } })
+    const style = createStyleGenome({
+      libraries,
+      getLlm: () => fakeLlm(BATCH_REPLY),
+      options,
+      skillsDir: path.join(root, 'skills'),
+    })
+    const saved = await style.saveGenome({ markdown: '## 文风画像\n机关指令型。', oneLine: '公文风', title: '旧标签' })
+    const renamed = await style.renameGenome({ id: saved.id, title: '  宁德讲话风  ' })
+    assert.equal(renamed.title, '宁德讲话风')
+    const listed = await style.listGenomes()
+    assert.equal(listed[0].title, '宁德讲话风')
+    assert.equal((await style.readGenome(saved.id)).title, '宁德讲话风')
+    await assert.rejects(() => style.renameGenome({ id: saved.id, title: '   ' }), /新标签不能为空/)
+    await assert.rejects(() => style.renameGenome({ id: 'genome-nope', title: 'x' }), /没有这个基因/)
+
+    const outDir = path.join(root, 'packs')
+    const packed = await style.packageSkill({ id: saved.id, outDir })
+    assert.equal(packed.skill, 'wenfeng-jiyin')
+    assert.ok(packed.file.startsWith(outDir), packed.file)
+    assert.match(packed.file, /wenfeng-jiyin-\d{8}-\d{6,7}\.zip$/)
+    assert.ok(packed.bytes > 600, String(packed.bytes))
+    assert.deepEqual(packed.entries, [
+      'wenfeng-jiyin/SKILL.md',
+      'wenfeng-jiyin/reference/文风基因.md',
+      'wenfeng-jiyin/manifest.json',
+    ])
+    // 解出来核对：条目名、CRC、以及 SKILL.md 正文与 applySkill 写的一致
+    const extracted = unzipLocalEntries(await readFile(packed.file))
+    assert.deepEqual([...extracted.keys()], packed.entries)
+    const skillText = extracted.get('wenfeng-jiyin/SKILL.md')
+    assert.match(skillText, /^---\nname: wenfeng-jiyin/m)
+    assert.match(skillText, /宁德讲话风/)
+    assert.match(skillText, /机关指令型/)
+    const applied = await style.applySkill({ id: saved.id })
+    assert.equal(skillText, await readFile(applied.file, 'utf8'))
+    const manifest = JSON.parse(extracted.get('wenfeng-jiyin/manifest.json'))
+    assert.equal(manifest.genomes[0].id, saved.id)
+    assert.equal(manifest.genomes[0].title, '宁德讲话风')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+await test('api：/style/rename 改标签、/style/package 出 zip、/style/pick-dir 无选择器时如实说明', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-style-'))
+  try {
+    await makeLibrary(root)
+    const options = normalizeConfig({ root, embedding: { provider: 'none' } })
+    let picker = null
+    const style = createStyleGenome({
+      libraries: fakeLibraries(root),
+      getLlm: () => fakeLlm(BATCH_REPLY),
+      options,
+      skillsDir: path.join(root, 'skills'),
+    })
+    const api = createApi({
+      ctx: { get: (name) => (name === 'directoryPicker' ? picker : undefined) },
+      kb: { status: async () => ({ configured: true }) },
+      secrets: { available: false, describe: () => ({}) },
+      options,
+      settings: { available: () => false, save: async () => {} },
+      style,
+    })
+    const saved = await style.saveGenome({ markdown: '## 文风画像\n机关指令型。', oneLine: '公文风', title: '待改名' })
+
+    const renamed = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/rename', body: { id: saved.id, title: '宁德风' } })
+    assert.equal(renamed.status, 200)
+    assert.equal(renamed.body.title, '宁德风')
+    const listed = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/genomes', body: {} })
+    assert.equal(listed.body.genomes[0].title, '宁德风')
+
+    const emptyTitle = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/rename', body: { id: saved.id, title: ' ' } })
+    assert.equal(emptyTitle.status, 400)
+    assert.match(emptyTitle.body.error, /不能为空/)
+
+    const packed = await api.invoke({
+      method: 'POST',
+      pathname: '/api/local-kb/style/package',
+      body: { ids: [saved.id], outDir: path.join(root, 'packs') },
+    })
+    assert.equal(packed.status, 200)
+    assert.match(packed.body.file, /wenfeng-jiyin-\d{8}-\d{6,7}\.zip$/)
+    assert.ok(packed.body.bytes > 600)
+    const bytes = await readFile(packed.body.file)
+    assert.equal(bytes.readUInt32LE(0), 0x04034b50)
+    assert.equal(bytes.readUInt32LE(bytes.length - 22), 0x06054b50)
+
+    // 没有选择器时不能假装成功能，要说清并让用户填路径
+    const pickMissing = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/pick-dir', body: {} })
+    assert.equal(pickMissing.status, 200)
+    assert.equal(pickMissing.body.ok, true)
+    assert.equal(pickMissing.body.kind, 'unsupported')
+    assert.match(pickMissing.body.error, /绝对路径/)
+
+    picker = { capability: () => ({ kind: 'native', pick: async () => path.join(root, '已选目录') }) }
+    const picked = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/pick-dir', body: {} })
+    assert.equal(picked.body.kind, 'native')
+    assert.equal(picked.body.path, path.join(root, '已选目录'))
+
+    picker = { capability: () => ({ kind: 'native', pick: async () => null }) }
+    const cancelled = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/pick-dir', body: {} })
+    assert.equal(cancelled.body.kind, 'cancelled')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('style：salvageJson 能救回被 maxTokens 截断的 JSON，救不回就返回 undefined', () => {
+  const truncated = '{"oneLine":"短句开篇","sentence":"平均 42 字","samples":["第一句","第二句'
+  const repaired = salvageJson(truncated)
+  assert.ok(repaired, '被截断的 JSON 应该能救回来')
+  assert.equal(repaired.oneLine, '短句开篇')
+  assert.equal(repaired.sentence, '平均 42 字')
+  assert.deepEqual(repaired.samples, ['第一句'], '半截字符串应被丢掉，已完整的保留')
+  const keys = Object.keys(normalizeStructured(repaired))
+  assert.ok(keys.includes('oneLine') && keys.includes('sentence') && keys.includes('samples'))
+
+  const fenced = salvageJson('```json\n{"titles":"三字短语"}\n```')
+  assert.deepEqual(fenced, { titles: '三字短语' }, '代码块包裹也应解析')
+  assert.equal(salvageJson('模型拒绝回答'), undefined)
+  assert.equal(salvageJson(''), undefined)
+})
+
+test('style：提炼提示词必须真的带上原文（以前只给了文件名，模型只能回「正文为零」）', () => {
+  const samples = [
+    { path: '01/讲话甲.docx', excerpt: '同志们：今天这个会，主题就一个——抓落实。' },
+    { path: '02/讲话乙.doc', excerpt: '我把话说透一点：不抓落实，蓝图就是一张纸。' },
+  ]
+  const prompt = buildBatchPrompt(samples)
+  for (const sample of samples) {
+    assert.ok(prompt.includes(sample.excerpt), `提示词里应包含 ${sample.path} 的正文`)
+  }
+  assert.ok(prompt.includes('样本 1'), '应保留样本编号')
+  assert.ok(prompt.includes('conduct') === false, '不应混入英文占位')
+  const short = buildBatchPrompt(samples, { compact: true })
+  assert.ok(short.includes(samples[0].excerpt), '精简版同样要带正文')
+  assert.ok(short.includes('800 字以内'), '精简版应限制篇幅')
+})
+
+test('style：汇总提示词带上各批次笔记，本地兜底合并能挑出更具体的那条', () => {
+  const notes = [
+    { oneLine: '短句', sentence: '平均 30 字', taboo: '不用网络热词', samples: ['第一句'] },
+    { oneLine: '短句重排比', sentence: '平均 28—34 字，多用对仗', samples: ['第一句', '第二句'], antiPatterns: ['坏写法'] },
+  ]
+  const prompt = buildMergePrompt(notes)
+  assert.ok(prompt.includes('批次 1') && prompt.includes('批次 2'), '两批笔记都要进提示词')
+  assert.ok(prompt.includes('平均 28—34 字'), '具体内容要出现在提示词里')
+  assert.ok(buildMergePrompt(notes, { compact: true }).includes('批次 2'))
+
+  const merged = mergeNotesLocally(notes)
+  assert.equal(merged.oneLine, '短句重排比', '更长的答案优先')
+  assert.equal(merged.sentence, '平均 28—34 字，多用对仗')
+  assert.equal(merged.taboo, '不用网络热词', '只有一批给的字段也要保留')
+  assert.deepEqual(merged.samples, ['第一句', '第二句'], '范句去重后并入')
+  assert.deepEqual(merged.antiPatterns, ['坏写法'])
+  assert.deepEqual(mergeNotesLocally([]), {})
+})
+
+await Promise.all(running)
 console.log(`\n${passed}/${passed + failures.length} passed`)
 if (failures.length > 0) process.exitCode = 1

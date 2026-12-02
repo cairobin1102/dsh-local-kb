@@ -14,3 +14,4 @@ backup/
 .dsh-kb/
 
 probe-*.mjs
+scripts/tmp-*
