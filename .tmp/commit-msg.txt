@@ -1,7 +1,0 @@
-feat(style): 已保存的基因可以直接改正文
-
-- 新增 updateGenome 与 POST /style/update：覆盖 <id>.md，重算 chars 与 truncated，
-  记 editedAt；结构化字段保持不动，改坏了还能用「重建」还原
-- readGenome 带 id 时不再退回到最新一份（否则编辑器会改错基因）
-- 面板「已保存的文风基因」下新增「编辑：」一行，编辑器支持整篇改写、保存、用结构化字段重建
-- 测试：新增 api 层用例，style 26 项、全套 90 项通过
