@@ -97,7 +97,7 @@ embedding 服务连不上时不会让插件失效：索引照样建立（只是�
 3. 一次合并调用把这些批次按「统稿」规则合起来（共性合并区间、孤例要有原文支撑、矛盾取更严），要求先输出结构化 JSON，再输出 2000—3500 字的 Markdown（十余个二级标题，每节都要有原文引例，「明确禁止」要给 ❌→✅ 对照）；合并同样走阶梯 `8192 → 24576 → 精简提示 8192`，全部失败时用 `mergeNotesLocally` 逐字段取最长值就地合成，并把原因写进 `result.warning`。
 3b. 回复被截断时 `salvageJson` 会按字符串边界与括号栈从最后一个完整候选往回找，再不行则丢弃半截值补齐括号；`callModel` 的空正文错误带 `finish=…，思考 N 字，正文 0 字，maxTokens=…` 诊断。
 4. 模型把 Markdown 写断（只有几个二级标题、结尾停在半句或半截标题）时，`markdownLooksComplete` 会判定不完整——它只看结尾：结束在句号/叹号/引号收尾才算完成，停在逗号、括号、孤立短句或 `##` 标题上都算截断（旧版正则只锚定了「的$」，含逗号的正常稿子会被误判）——随后改用 `markdownFromStructured` 从结构化字段重建完整正文，避免存一份半句话。已经存下的半截基因不会被自动改写，面板会给它标上「正文被截断」并提供「重建」（`POST /style/repair`），同样用结构化字段重拼。
-5. 保存走 `saveGenome`：`<indexDir>/style/<id>.md` + `<id>.json` + `index.json`。面板上的标签、改名、删除都以 `index.json` 为准。
+5. 保存走 `saveGenome`：`<indexDir>/style/<id>.md` + `<id>.json` + `index.json`。面板上的标签、改名、删除都以 `index.json` 为准。面板点「保存基因」时先弹命名框（默认按语料猜：单作者取作者名、单目录取末级目录名、单片取文件名、否则「全库 N 篇」，再拼 `MMDD`），确认后才落盘；`title` 为空时服务端退回 `oneLine`，再空才用「文风基因 <时间戳>」。
 6. 运用（`applySkill`）与封装（`packageSkill`）都从 `readGenomesFor` 取基因正文：`buildSkillContent` 生成 SKILL.md（多份时先写「生效的基因」与四条「怎么取舍」再逐份正文），运用写到 `<DSH_HOME>/skills/<skillName>/SKILL.md`，封装用 `lib/zip.js`（无依赖，deflate + CRC32）打成 `<skillName>-<时间戳>.zip`，内含 `SKILL.md`、`reference/文风基因.md`、`manifest.json`。
 
 ## 限制

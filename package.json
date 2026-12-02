@@ -1,6 +1,6 @@
 {
   "name": "dsh-local-kb",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "private": true,
   "type": "module",
   "description": "外挂本地文件夹知识库：向量检索 + 关键词兜底 + 重排 + PDF/OCR，侧边栏界面可配置，自带素材包生成器与文风基因蒸馏",

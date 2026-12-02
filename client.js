@@ -738,6 +738,9 @@ window.__ModuleLoader__.load({
       const [styleEditing, setStyleEditing] = useState('')
       const [styleGenomes, setStyleGenomes] = useState(null)
       const [styleSelected, setStyleSelected] = useState([])
+      // 保存前先起名字：一句话画像能当描述，但当标签太长。
+      const [styleNaming, setStyleNaming] = useState(false)
+      const [styleSaveName, setStyleSaveName] = useState('')
       // Rename an existing genome's label (the label ends up in SKILL.md, so it
       // is more than decoration).
       const [styleRenameId, setStyleRenameId] = useState('')
@@ -1299,8 +1302,10 @@ window.__ModuleLoader__.load({
           }
           setStyleResult(payload.job.result)
           setStyleEditing(payload.job.result?.markdown ?? '')
+          setStyleNaming(false)
+          setStyleSaveName('')
           setStyleNotice(
-            `蒸馏完成：${payload.job.result?.corpus?.docs ?? 0} 篇样本 · ${payload.job.result?.corpus?.batches ?? 0} 批 · ${Math.round((payload.job.result?.durationMs ?? 0) / 1000)} 秒。确认内容没问题后点「保存基因」。`,
+            `蒸馏完成：${payload.job.result?.corpus?.docs ?? 0} 篇样本 · ${payload.job.result?.corpus?.batches ?? 0} 批 · ${Math.round((payload.job.result?.durationMs ?? 0) / 1000)} 秒。确认内容没问题后点「保存基因」，先起个名字再存。`,
           )
           storeJob('')
         } catch (failure) {
@@ -1477,11 +1482,46 @@ window.__ModuleLoader__.load({
         }
       }, [styleModel, styleScope, styleDirs, styleAuthors, styleFiles, styleRegions, watchJob])
 
+      /** Guess a short, readable label from the corpus the user just distilled. */
+      const suggestStyleName = useCallback(() => {
+        const corpus = styleResult?.corpus ?? {}
+        const pick = (value) => String(value ?? '').split(/[\\/]/).filter(Boolean).slice(-1)[0] ?? ''
+        const authors = corpus.authors ?? []
+        const directories = corpus.directories ?? []
+        const regions = corpus.regions ?? []
+        const paths = corpus.paths ?? []
+        let base = ''
+        if (authors.length === 1) base = authors[0]
+        else if (directories.length === 1) base = pick(directories[0])
+        else if (regions.length === 1) base = String(regions[0]).split('/').filter(Boolean).slice(-1)[0] ?? ''
+        else if (paths.length === 1) base = pick(paths[0]).replace(/\.[^.]+$/, '')
+        if (!base) base = corpus.docs ? `全库 ${corpus.docs} 篇` : '文风基因'
+        const now = new Date()
+        const stamp = `${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`
+        return `${base} · ${stamp}`.slice(0, 60)
+      }, [styleResult])
+
+      const openStyleNaming = useCallback(() => {
+        if (styleEditing.trim() === '') {
+          setStyleError('内容为空，无法保存。')
+          return
+        }
+        setStyleError('')
+        setStyleSaveName(suggestStyleName())
+        setStyleNaming(true)
+      }, [suggestStyleName, styleEditing])
+
+      const cancelStyleNaming = useCallback(() => {
+        setStyleNaming(false)
+        setStyleSaveName('')
+      }, [])
+
       const saveStyleGenome = useCallback(async () => {
         if (styleEditing.trim() === '') {
           setStyleError('内容为空，无法保存。')
           return
         }
+        const title = styleSaveName.trim() || suggestStyleName()
         setBusy('style-save')
         setStyleError('')
         try {
@@ -1489,18 +1529,20 @@ window.__ModuleLoader__.load({
             markdown: styleEditing,
             structured: styleResult?.structured ?? {},
             oneLine: styleResult?.oneLine ?? '',
-            title: styleResult?.oneLine ?? '',
+            title,
             corpus: styleResult?.corpus ?? {},
             model: styleResult?.model ?? styleModel,
           })
           setStyleGenomes((previous) => [payload.genome, ...(previous ?? []).filter((item) => item.id !== payload.genome.id)])
+          setStyleNaming(false)
+          setStyleSaveName('')
           setStyleNotice(`已保存：${payload.genome.title}（${payload.genome.id}）。要应用到写作，点下面这份基因的「运用基因」。`)
         } catch (failure) {
           setStyleError(String(failure?.message ?? failure))
         } finally {
           setBusy('')
         }
-      }, [styleEditing, styleResult, styleModel])
+      }, [styleEditing, styleResult, styleModel, styleSaveName, suggestStyleName])
 
       const applyStyleGenome = useCallback(async (genomeIds) => {
         const ids = Array.isArray(genomeIds) ? genomeIds : [genomeIds]
@@ -3146,9 +3188,9 @@ window.__ModuleLoader__.load({
               h(
                 'div',
                 { className: 'lkb-row' },
-                h('button', { className: 'lkb-btn primary', disabled: Boolean(busy), onClick: saveStyleGenome },
+                h('button', { className: 'lkb-btn primary', disabled: Boolean(busy) || styleNaming, onClick: openStyleNaming },
                   busy === 'style-save' ? '保存中…' : '保存基因'),
-                h('button', { className: 'lkb-btn ghost', disabled: Boolean(busy), onClick: () => { setStyleEditing(''); setStyleResult(null) } }, '丢弃预览'),
+                h('button', { className: 'lkb-btn ghost', disabled: Boolean(busy), onClick: () => { setStyleEditing(''); setStyleResult(null); setStyleNaming(false); setStyleSaveName('') } }, '丢弃预览'),
                 h('button', {
                   className: 'lkb-btn ghost',
                   onClick: () => {
@@ -3165,6 +3207,28 @@ window.__ModuleLoader__.load({
                 }, '复制全文'),
                 h('span', { className: 'lkb-kicker' }, '保存到 `<知识库>/.dsh-kb/style/`，可以随时回来改。'),
               ),
+              styleNaming
+                ? h('div', { className: 'lkb-packbar' },
+                    h('div', { className: 'lkb-kicker' }, '给这份基因起个名字：最多 60 字，会写进技能标题，之后也能改名。'),
+                    h('div', { className: 'lkb-row' },
+                      h('input', {
+                        className: 'lkb-input wide',
+                        value: styleSaveName,
+                        autoFocus: true,
+                        maxLength: 60,
+                        placeholder: '例如：网评文章 · 1202',
+                        onChange: (event) => setStyleSaveName(event.target.value),
+                        onKeyDown: (event) => {
+                          if (event.key === 'Enter') void saveStyleGenome()
+                          if (event.key === 'Escape') cancelStyleNaming()
+                        },
+                      }),
+                      h('button', { className: 'lkb-btn primary', disabled: Boolean(busy), onClick: saveStyleGenome },
+                        busy === 'style-save' ? '保存中…' : '保存'),
+                      h('button', { className: 'lkb-btn ghost', disabled: Boolean(busy), onClick: cancelStyleNaming }, '取消'),
+                    ),
+                  )
+                : null,
               styleResult?.structured && Object.keys(styleResult.structured).length > 0
                 ? h('details', { className: 'lkb-details' },
                     h('summary', null, `结构化字段（${Object.keys(styleResult.structured).length} 项，模型原始提炼结果）`),
