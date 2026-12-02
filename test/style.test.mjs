@@ -1203,6 +1203,67 @@ await test('api：被截断的基因会被标出来，并能按结构化字段�
   }
 })
 
+await test('api：已保存的基因可以直接改正文，字数与截断标记跟着重算', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-style-'))
+  try {
+    await makeLibrary(root)
+    const options = normalizeConfig({ root, embedding: { provider: 'none' } })
+    const style = createStyleGenome({
+      libraries: fakeLibraries(root),
+      getLlm: () => fakeLlm(BATCH_REPLY),
+      options,
+      skillsDir: path.join(root, 'skills'),
+    })
+    const structured = normalizeStructured({
+      oneLine: '短句压阵',
+      sentence: '平均句长 30 字',
+      paragraph: '一段 3–5 句',
+      structure: '三段式',
+      titles: '四字短语',
+      rhetoric: '排比为主',
+      numbers: '数据带年份',
+      lexicon: '抓手、闭环',
+      taboo: '不用网络语',
+      samples: ['要坚持问题导向。'],
+    })
+    const complete = ['## 文风画像', '短句压阵，数字后置。', '## 原文范句库', '- 干部沉下去，工作实起来。'].join('\n\n')
+    const saved = await style.saveGenome({ markdown: complete, structured, oneLine: '短句压阵', title: '待编辑基因' })
+    const api = createApi({
+      ctx: {},
+      kb: fakeLibraries(root),
+      secrets: { available: false, describe: () => ({}) },
+      options,
+      settings: { available: () => false, save: async () => {} },
+      style,
+    })
+
+    // 不存在的 id 不能悄悄落到「最新一份」上——否则编辑器会改错基因。
+    const missing = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/update', body: { id: 'genome-nope', markdown: 'x' } })
+    assert.equal(missing.status, 404)
+
+    const edited = await api.invoke({
+      method: 'POST',
+      pathname: '/api/local-kb/style/update',
+      body: { id: saved.id, markdown: '## 文风画像\n\n改成我自己的话，保留逗号、顿号。\n' },
+    })
+    assert.equal(edited.status, 200, edited.body?.error)
+    assert.equal(edited.body.updated, true)
+    assert.ok(edited.body.editedAt, '要记下编辑时间')
+    assert.equal(edited.body.title, '待编辑基因', '改正文不改标题')
+
+    const onDisk = await readFile(saved.file, 'utf8')
+    assert.match(onDisk, /改成我自己的话/, '磁盘上的 .md 要被覆盖')
+    const listed = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/genomes', body: {} })
+    assert.equal(listed.body.genomes[0].chars, edited.body.chars, '字数要跟着重算')
+    assert.equal(listed.body.genomes[0].truncated, true, '只剩一个小节的正文仍算不完整')
+
+    const blank = await api.invoke({ method: 'POST', pathname: '/api/local-kb/style/update', body: { id: saved.id, markdown: '   ' } })
+    assert.equal(blank.status, 400, '空正文要拒绝，而不是把文件写成空')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 await Promise.all(running)
 console.log(`\n${passed}/${passed + failures.length} passed`)
 if (failures.length > 0) process.exitCode = 1

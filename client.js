@@ -741,6 +741,9 @@ window.__ModuleLoader__.load({
       // 保存前先起名字：一句话画像能当描述，但当标签太长。
       const [styleNaming, setStyleNaming] = useState(false)
       const [styleSaveName, setStyleSaveName] = useState('')
+      // Editing a saved genome's body: distillation is a draft, the user is the last editor.
+      const [styleBodyEditId, setStyleBodyEditId] = useState('')
+      const [styleBodyEditValue, setStyleBodyEditValue] = useState('')
       // Rename an existing genome's label (the label ends up in SKILL.md, so it
       // is more than decoration).
       const [styleRenameId, setStyleRenameId] = useState('')
@@ -1590,6 +1593,68 @@ window.__ModuleLoader__.load({
           setBusy('')
         }
       }, [])
+
+      const openStyleEditor = useCallback(async (genome) => {
+        setBusy(`style-open:${genome.id}`)
+        setStyleError('')
+        try {
+          const payload = await request('/style/genome', { id: genome.id })
+          setStyleBodyEditId(genome.id)
+          setStyleBodyEditValue(payload.genome?.markdown ?? '')
+        } catch (failure) {
+          setStyleError(String(failure?.message ?? failure))
+        } finally {
+          setBusy('')
+        }
+      }, [])
+
+      const cancelStyleEditor = useCallback(() => {
+        setStyleBodyEditId('')
+        setStyleBodyEditValue('')
+      }, [])
+
+      const saveStyleEdit = useCallback(async () => {
+        if (!styleBodyEditId) return
+        if (styleBodyEditValue.trim() === '') {
+          setStyleError('正文不能为空；不想保留这份基因请用「删除」。')
+          return
+        }
+        setBusy('style-update')
+        setStyleError('')
+        try {
+          const payload = await request('/style/update', { id: styleBodyEditId, markdown: styleBodyEditValue })
+          setStyleGenomes((previous) => (previous ?? []).map((item) => (
+            item.id === payload.id
+              ? { ...item, chars: payload.chars, truncated: Boolean(payload.truncated), editedAt: payload.editedAt }
+              : item
+          )))
+          setStyleNotice(payload.truncated
+            ? `已保存「${payload.title}」（${payload.chars} 字），但结尾看起来还不完整：可以继续改，或点「用结构化字段重建」。`
+            : `已保存「${payload.title}」（${payload.chars} 字）。重新点「运用基因」才会更新技能文件。`)
+        } catch (failure) {
+          setStyleError(String(failure?.message ?? failure))
+        } finally {
+          setBusy('')
+        }
+      }, [styleBodyEditId, styleBodyEditValue])
+
+      const rebuildStyleEdit = useCallback(async () => {
+        if (!styleBodyEditId) return
+        setBusy(`style-rebuild:${styleBodyEditId}`)
+        setStyleError('')
+        try {
+          const payload = await request('/style/repair', { id: styleBodyEditId })
+          setStyleBodyEditValue(payload.markdown ?? '')
+          setStyleGenomes((previous) => (previous ?? []).map((item) => (
+            item.id === styleBodyEditId ? { ...item, chars: payload.chars, truncated: false } : item
+          )))
+          setStyleNotice(`已用结构化字段重建正文（${payload.chars} 字）。想保留就直接点「保存修改」，想撤掉就点「取消」——磁盘上已经是重建后的版本。`)
+        } catch (failure) {
+          setStyleError(String(failure?.message ?? failure))
+        } finally {
+          setBusy('')
+        }
+      }, [styleBodyEditId])
 
       const toggleStyleSelected = useCallback((genomeId) => {
         setStyleSelected((previous) => (
@@ -3265,6 +3330,7 @@ window.__ModuleLoader__.load({
                             genome.oneLine || genome.title || genome.id,
                             `${genome.corpus?.docs ?? '?'} 篇 · ${genome.model?.model ?? '?'} · ${String(genome.createdAt ?? '').slice(0, 10)}`,
                             chosen ? '再点取消选择' : '点选，可多选',
+                            '下排「编辑」可直接改正文',
                           ].join('\n'),
                           onClick: () => toggleStyleSelected(genome.id),
                         },
@@ -3333,6 +3399,20 @@ window.__ModuleLoader__.load({
             }, `改「${(genome.title || genome.id).slice(0, 14)}」`),
           ),
         ),
+        h('div', { className: 'lkb-row' },
+          h('span', { className: 'lkb-kicker' }, '编辑：'),
+          (styleGenomes ?? []).map((genome) =>
+            h('button', {
+              key: genome.id,
+              type: 'button',
+              className: 'lkb-btn ghost',
+              disabled: Boolean(busy),
+              onClick: () => openStyleEditor(genome),
+            }, busy === `style-open:${genome.id}`
+              ? '打开中…'
+              : `${styleBodyEditId === genome.id ? '正在编辑' : '编辑'}「${(genome.title || genome.id).slice(0, 14)}」`),
+          ),
+        ),
         styleRenameId
           ? h('div', { className: 'lkb-packbar' },
               h('div', { className: 'lkb-kicker' }, `给「${(styleGenomes ?? []).find((item) => item.id === styleRenameId)?.title ?? styleRenameId}」换一个标签（最多 60 字，会写进 SKILL.md 的标题）。`),
@@ -3350,6 +3430,27 @@ window.__ModuleLoader__.load({
                 h('button', { className: 'lkb-btn primary', disabled: Boolean(busy), onClick: commitRenameGenome },
                   busy === 'style-rename' ? '保存中…' : '保存标签'),
                 h('button', { className: 'lkb-btn ghost', disabled: Boolean(busy), onClick: cancelRenameGenome }, '取消'),
+              ),
+            )
+          : null,
+        styleBodyEditId
+          ? h('div', { className: 'lkb-packbar' },
+              h('div', { className: 'lkb-kicker' },
+                `编辑「${(styleGenomes ?? []).find((item) => item.id === styleBodyEditId)?.title ?? styleBodyEditId}」的正文：共 ${styleBodyEditValue.length} 字 / ${styleBodyEditValue.split('\n').length} 行。保存会覆盖 .dsh-kb/style/<id>.md；模型原始提炼的结构化字段仍然保留，随时能重建。`),
+              h('textarea', {
+                className: 'lkb-textarea tall',
+                rows: Math.min(64, Math.max(14, styleBodyEditValue.split('\n').length + 2)),
+                value: styleBodyEditValue,
+                onChange: (event) => setStyleBodyEditValue(event.target.value),
+                onKeyDown: (event) => { if (event.key === 'Escape') cancelStyleEditor() },
+              }),
+              h('div', { className: 'lkb-row' },
+                h('button', { className: 'lkb-btn primary', disabled: Boolean(busy), onClick: saveStyleEdit },
+                  busy === 'style-update' ? '保存中…' : '保存修改'),
+                h('button', { className: 'lkb-btn ghost', disabled: Boolean(busy), onClick: rebuildStyleEdit },
+                  busy === `style-rebuild:${styleBodyEditId}` ? '重建中…' : '用结构化字段重建'),
+                h('button', { className: 'lkb-btn ghost', disabled: Boolean(busy), onClick: cancelStyleEditor }, '取消'),
+                h('span', { className: 'lkb-kicker' }, 'Esc 取消编辑；改完记得重新「运用基因」才会更新技能文件。'),
               ),
             )
           : null,
