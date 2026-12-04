@@ -36,6 +36,8 @@ $git = 'D:\DSH\tools\mingit\cmd\git.exe'   # 便携版 git；装了 Git for Wind
 
 ## 从备份恢复
 
+> 换一台电脑装、要填哪些东西、索引能不能直接搬 —— 见 [`INSTALL-OTHER-PC.md`](INSTALL-OTHER-PC.md)。
+
 1. 源码：`git clone <仓库地址>` 到任意目录（或解压 zip 里的 `local-kb/`）；
 2. 补 `tools/mutool.exe`（见 `tools/README.md`）；
 3. 配置：把备份里的 `profile/cordis.patch.yml` 覆盖回 `%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml`，或在界面里重填；
