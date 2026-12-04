@@ -176,6 +176,17 @@
 
 改署名与改地域都支持**批量**：在「按地域」页点「多选标作者」，或在「按作者」页点「多选标地域」，树里每个文件行前会出现勾选框（作者行/地域节点还有「选全部 N 篇」「选整组」），勾完在顶部填一个值一次写入——走 `POST /style/batch`，一次读写 `author-overrides.json`，几百篇也不用逐个点。留空提交等于清除这批文件的人工校正，回到自动判定。
 
+### 按作者改名文件（可选，可撤销）
+
+「按作者署名」页底部有「按作者改名文件」：给已明确作者的文件在原文件名后加 `_作者名`（扩展名不变），比如 `20141218_在全市项目大突破动员大会上的讲话_坚持增量引领…docx` → 末尾多一段 `_蓝绍敏`。
+
+- **先预览**：`预览改名` 只做计划、不动磁盘；清单逐条列出 `原名 → 新名`，跳过的写明原因（作者未识别、置信度不足、作者名不像人名、文件名里已经有作者后缀、改完会和别人重名、目标文件已存在）。
+- **再执行**：确认后点「执行改名（N）」。执行前先把整批计划写进 `<indexDir>/style/renames/renames-<时间戳>.json`（`status` 从 `running` 到 `done`），再逐个改名；中途某个文件已被你自己挪走、或目标名被占用，只跳过那一条并记失败，其余照常。
+- **自动收尾**：改完把 `author-overrides.json` 里的人工改署搬到新路径、同步扫描缓存里的路径，再重建受影响的库（切块哈希没变，不会重算向量）。
+- **可撤销**：「改名记录」里每次执行都留一条，点「撤销 …」把整批改回原名，校正记录也跟着回旧路径。
+
+接口是 `POST /style/rename-files`（`dryRun` 默认 `true`，不传只预览）、`POST /style/renames`、`POST /style/rename-undo`。
+
 ```yaml
     style:
       defaultProvider: deepseek-account
@@ -222,6 +233,9 @@
 | `POST /api/local-kb/style/genomes` / `style/genome` / `style/delete` | 列出 / 读取 / 删除基因 |
 | `POST /api/local-kb/style/apply` | `{id, ids, skillName}` 把一份或多份基因写成 DSH 本地技能（多份按顺序合并） |
 | `POST /api/local-kb/style/rename` | `{id, title}` 改基因标签（写进 index 与 sidecar，同时成为技能标题） |
+| `POST /api/local-kb/style/rename-files` | `{dryRun, minConfidence, libraryId}` 给已明确作者的文件加 `_作者名` 后缀（`dryRun` 默认 `true`，只预览） |
+| `POST /api/local-kb/style/renames` | 列出改名记录（最新的在前，最多 20 条） |
+| `POST /api/local-kb/style/rename-undo` | `{id}` 按改名记录把整批文件改回原名 |
 | `POST /api/local-kb/style/package` | `{id, ids, skillName, outDir}` 封装成 zip 技能包（`outDir` 为空则存 `<DSH_HOME>/skills/packages`） |
 | `POST /api/local-kb/style/repair` | `{id}` 用已存的结构化字段重建被截断的正文（面板上「正文被截断 · 重建」走这条） |
 | `POST /api/local-kb/style/pick-dir` | 弹宿主原生目录选择框；宿主只有浏览式选择器时返回 `kind:'unsupported'` 并让用户填路径 |

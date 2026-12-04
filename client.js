@@ -189,6 +189,14 @@ window.__ModuleLoader__.load({
 .lkb-batch-input{min-width:200px;flex:1 1 220px}
 .lkb-batch-check{width:12px;height:12px;margin:0 4px 0 0;flex:0 0 auto;accent-color:var(--dsw-alias-brand-primary)}
 .lkb-trow-on{background:var(--dsw-alias-bg-layer-2);border-radius:4px}
+.lkb-renamebar{display:flex;flex-direction:column;gap:6px;margin:10px 0;padding:8px 10px;border:1px dashed var(--dsw-alias-border-l1);border-radius:6px}
+.lkb-rename-list{display:flex;flex-direction:column;gap:2px;max-height:240px;overflow:auto;margin:2px 0 6px}
+.lkb-rename-line{display:flex;align-items:baseline;gap:6px;font-size:12px;line-height:1.6;color:var(--dsw-alias-label-secondary)}
+.lkb-rename-from{color:var(--dsw-alias-label-secondary);text-decoration:line-through;overflow-wrap:anywhere}
+.lkb-rename-arrow{flex:0 0 auto;color:var(--dsw-alias-label-secondary)}
+.lkb-rename-to{color:var(--dsw-alias-label-primary);overflow-wrap:anywhere}
+.lkb-rename-result{display:flex;flex-direction:column;gap:4px;margin:4px 0}
+.lkb-rename-batches{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:4px}
 .lkb-crash{display:block}
 .lkb-crash-title{font-size:14px;font-weight:600;margin:24px 0 8px;color:var(--dsw-alias-state-error-primary)}
 .lkb-crash-msg{max-width:100%;overflow:auto;margin:0 0 14px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:6px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-word}
@@ -744,6 +752,11 @@ window.__ModuleLoader__.load({
       // Editing a saved genome's body: distillation is a draft, the user is the last editor.
       const [styleBodyEditId, setStyleBodyEditId] = useState('')
       const [styleBodyEditValue, setStyleBodyEditValue] = useState('')
+      // 按作者改名文件：先预览、再执行，执行后可撤销
+      const [styleRenameConfidence, setStyleRenameConfidence] = useState('high')
+      const [styleRenamePlan, setStyleRenamePlan] = useState(null)
+      const [styleRenameResult, setStyleRenameResult] = useState(null)
+      const [styleRenameBatches, setStyleRenameBatches] = useState(null)
       // Rename an existing genome's label (the label ends up in SKILL.md, so it
       // is more than decoration).
       const [styleRenameId, setStyleRenameId] = useState('')
@@ -1655,6 +1668,94 @@ window.__ModuleLoader__.load({
           setBusy('')
         }
       }, [styleBodyEditId])
+
+      const loadRenames = useCallback(async () => {
+        try {
+          const payload = await request('/style/renames', {})
+          setStyleRenameBatches(payload.renames ?? [])
+        } catch (failure) {
+          setStyleError(String(failure?.message ?? failure))
+        }
+      }, [])
+
+      useEffect(() => {
+        if (tab === 'style' && styleScope === 'authors' && styleRenameBatches === null) void loadRenames()
+      }, [tab, styleScope, styleRenameBatches, loadRenames])
+
+      /** 先预览：只读，不改任何文件。 */
+      const previewRename = useCallback(async () => {        setBusy('style-rename-preview')
+        setStyleError('')
+        setStyleRenameResult(null)
+        try {
+          const payload = await request(
+            '/style/rename-files',
+            { dryRun: true, minConfidence: styleRenameConfidence },
+            { timeoutMs: 180000 },
+          )
+          setStyleRenamePlan(payload)
+          setStyleNotice(
+            `预览：${payload.stats?.rename ?? 0} 个文件会改名，${payload.stats?.skip ?? 0} 个跳过（涉及 ${payload.stats?.authors ?? 0} 位作者）。确认清单没问题，再点「执行改名」。`,
+          )
+        } catch (failure) {
+          setStyleRenamePlan(null)
+          setStyleError(String(failure?.message ?? failure))
+        } finally {
+          setBusy('')
+        }
+      }, [styleRenameConfidence])
+
+      const applyRename = useCallback(async () => {
+        const count = styleRenamePlan?.stats?.rename ?? 0
+        if (count === 0) return
+        const ok = window.confirm(
+          `给 ${count} 个文件改名，在原文件名后加 _作者名？\n\n文件名会真的改掉（文档内容不动），随后自动重建受影响的库索引；改错了可以在「改名记录」里一键撤销。`,
+        )
+        if (!ok) return
+        setBusy('style-rename-apply')
+        setStyleError('')
+        try {
+          const payload = await request(
+            '/style/rename-files',
+            { dryRun: false, minConfidence: styleRenameConfidence },
+            { timeoutMs: 900000 },
+          )
+          setStyleRenameResult(payload)
+          setStyleRenamePlan(null)
+          setStyleNotice(
+            `已改名 ${payload.renamed ?? 0} 个，失败 ${payload.failed ?? 0} 个；索引重建：${
+              (payload.rebuilt ?? []).map((item) => (item.error ? `${item.libraryId} 失败（${item.error}）` : `${item.libraryId} ${item.files} 篇 / ${item.ms}ms`)).join('、') || '无需重建'
+            }。要还原就点下面「撤销」。`,
+          )
+          void loadRenames()
+          void scanAuthors(false)
+          void loadDocs()
+        } catch (failure) {
+          setStyleError(String(failure?.message ?? failure))
+        } finally {
+          setBusy('')
+        }
+      }, [styleRenamePlan, styleRenameConfidence, loadRenames, scanAuthors, loadDocs])
+
+      const undoRename = useCallback(async (batch) => {
+        const id = batch?.id ?? ''
+        if (!id) return
+        const ok = window.confirm(`撤销改名记录 ${id}？这会把这批文件改回原名（${batch.renamed ?? '?'} 个）。`)
+        if (!ok) return
+        setBusy(`style-rename-undo:${id}`)
+        setStyleError('')
+        try {
+          const payload = await request('/style/rename-undo', { id }, { timeoutMs: 900000 })
+          setStyleNotice(`已撤销 ${payload.undone ?? 0} 个文件，失败 ${payload.failed ?? 0} 个。`)
+          setStyleRenameResult(null)
+          void loadRenames()
+          void scanAuthors(false)
+          void loadDocs()
+        } catch (failure) {
+          setStyleError(String(failure?.message ?? failure))
+        } finally {
+          setBusy('')
+        }
+      }, [loadRenames, scanAuthors, loadDocs])
 
       const toggleStyleSelected = useCallback((genomeId) => {
         setStyleSelected((previous) => (
@@ -2895,6 +2996,98 @@ window.__ModuleLoader__.load({
         )
       }
 
+      /** 按作者改名文件：预览 → 执行 → 撤销（服务端每次都写改名记录）。 */
+      const renameBlock = () => {
+        const plan = styleRenamePlan
+        const shown = (plan?.items ?? []).filter((item) => item.action === 'rename')
+        const limit = 60
+        return h(
+          'div',
+          { className: 'lkb-renamebar' },
+          h(
+            'div',
+            { className: 'lkb-row' },
+            h('span', { className: 'lkb-gene-count' }, '按作者改名文件'),
+            h('select', {
+              className: 'lkb-input',
+              value: styleRenameConfidence,
+              'aria-label': '改名时采信的署名置信度',
+              onChange: (event) => {
+                setStyleRenameConfidence(event.target.value)
+                setStyleRenamePlan(null)
+              },
+            },
+              h('option', { value: 'high' }, '仅高置信度署名'),
+              h('option', { value: 'medium' }, '含中等置信度'),
+              h('option', { value: 'all' }, '全部已识别署名'),
+            ),
+            h('button', {
+              type: 'button',
+              className: 'lkb-btn',
+              disabled: Boolean(busy),
+              onClick: () => void previewRename(),
+            }, busy === 'style-rename-preview' ? '预览中…' : '预览改名'),
+            plan?.stats?.rename
+              ? h('button', {
+                  type: 'button',
+                  className: 'lkb-btn primary',
+                  disabled: Boolean(busy),
+                  onClick: () => void applyRename(),
+                }, busy === 'style-rename-apply' ? '改名中…' : `执行改名（${plan.stats.rename}）`)
+              : null,
+            h('button', {
+              type: 'button',
+              className: 'lkb-btn ghost',
+              disabled: Boolean(busy),
+              onClick: () => void loadRenames(),
+            }, '刷新改名记录'),
+          ),
+          h('div', { className: 'lkb-kicker' },
+            '在原文件名后加 `_作者名`，扩展名不变。只改文件名，不动文档内容；已带该后缀、会重名、作者名不像人名的都会跳过并写明原因。预览是只读的，执行后才落盘，而且每次都会写一份可撤销的改名记录。'),
+          plan
+            ? h('div', { className: 'lkb-rename-list' },
+                ...shown.slice(0, limit).map((item) => h('div', { key: `${item.libraryId}|${item.from}`, className: 'lkb-rename-line' },
+                  h('span', { className: 'lkb-rename-from' }, item.from),
+                  h('span', { className: 'lkb-rename-arrow' }, '→'),
+                  h('span', { className: 'lkb-rename-to' }, item.to),
+                )),
+                shown.length > limit ? h('div', { className: 'lkb-kicker' }, `还有 ${shown.length - limit} 条没列出来…`) : null,
+                (plan.stats?.byReason ?? []).length > 0
+                  ? h('div', { className: 'lkb-kicker' }, `跳过 ${plan.stats.skip} 个：${plan.stats.byReason.map((item) => `${item.reason}×${item.count}`).join('、')}`)
+                  : null,
+              )
+            : null,
+          styleRenameResult
+            ? h('div', { className: 'lkb-rename-result' },
+                h('div', { className: 'lkb-kicker' }, `这次改了 ${styleRenameResult.renamed} 个（记录 ${styleRenameResult.id}）`),
+                ...(styleRenameResult.items ?? [])
+                  .filter((item) => item.status === 'failed')
+                  .slice(0, 10)
+                  .map((item) => h('div', { key: `failed:${item.from}`, className: 'lkb-kicker' }, `失败：${item.from}（${item.reason}）`)),
+                h('button', {
+                  type: 'button',
+                  className: 'lkb-btn ghost',
+                  disabled: Boolean(busy),
+                  onClick: () => void undoRename({ id: styleRenameResult.id, renamed: styleRenameResult.renamed }),
+                }, '撤销这次改名'),
+              )
+            : null,
+          (styleRenameBatches ?? []).length > 0
+            ? h('div', { className: 'lkb-rename-batches' },
+                h('span', { className: 'lkb-kicker' }, '改名记录：'),
+                ...(styleRenameBatches ?? []).slice(0, 6).map((batch) => h('button', {
+                  key: batch.id,
+                  type: 'button',
+                  className: 'lkb-btn ghost',
+                  disabled: Boolean(busy),
+                  title: `${batch.createdAt} · 改名 ${batch.renamed} 个 · 失败 ${batch.failed} 个`,
+                  onClick: () => void undoRename(batch),
+                }, busy === `style-rename-undo:${batch.id}` ? '撤销中…' : `撤销 ${String(batch.id).replace(/^renames-/, '')}（${batch.renamed}）`)),
+              )
+            : null,
+        )
+      }
+
       const styleBody = h(
         'div',
         null,
@@ -3123,6 +3316,7 @@ window.__ModuleLoader__.load({
                         })
                       : [],
                   ),
+              renameBlock(),
             )
           : null,
         styleScope === 'regions'
